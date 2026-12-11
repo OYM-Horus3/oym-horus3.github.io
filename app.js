@@ -1,7 +1,7 @@
 import { createClient } from './vendor/supabase.mjs'; // supabase-js 2.120.0 (incluida en la app para funcionar sin internet)
 import { SUPABASE_URL, SUPABASE_KEY, APP_VERSION, BUCKET, VAPID_PUBLIC } from './config.js';
 import { kv, outbox, fotos, borrarTodo } from './local.js';
-import { esc, uuid, semanaISO, lunesISO, semanaContrato, rangoSemana, fechaHora, comprimir, ubicacion, toast } from './util.js';
+import { esc, uuid, hoyGT, semanaISO, lunesISO, semanaContrato, rangoSemana, fechaHora, comprimir, ubicacion, toast } from './util.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
 const $app = document.getElementById('app');
@@ -216,9 +216,12 @@ function marco(titulo, cuerpo, { atras } = {}) {
 }
 
 function pestanas() {
-  const h = location.hash || '#/semana';
+  const h = location.hash || (esJefatura() ? '#/tablero' : '#/semana');
   const tab = (ruta, ico, txt, badge = '') => `<a href="#/${ruta}" class="${h.startsWith('#/' + ruta) || (ruta === 'semana' && (h === '' || h.startsWith('#/visita') || h.startsWith('#/tarea'))) ? 'act' : ''}">${ico}<span>${txt}</span>${badge}</a>`;
   const abiertos = misCorrectivos().filter(c => c.estado !== 'Cerrado').length;
+  if (esJefatura()) return tab('tablero', '📊', 'Tablero') + tab('planificar', '🗓', 'Planificar')
+    + tab('aprobar', '✔', 'Aprobar', S.porAprobar ? `<i>${S.porAprobar}</i>` : '')
+    + tab('correctivos', '🔧', 'Correctivos', abiertos ? `<i>${abiertos}</i>` : '') + tab('mas', '☰', 'Más', '<i data-badge="pend"></i>');
   if (esGestor()) return tab('semana', '📋', 'Mi semana') + tab('planificar', '🗓', 'Planificar')
     + tab('aprobar', '✔', 'Aprobar', S.porAprobar ? `<i>${S.porAprobar}</i>` : '')
     + tab('correctivos', '🔧', 'Correctivos', abiertos ? `<i>${abiertos}</i>` : '') + tab('mas', '☰', 'Más', '<i data-badge="pend"></i>');
@@ -493,6 +496,7 @@ function vistaMas() {
   marco('Más', `
     <div class="card"><b>${esc(S.yo.nombre)} ${esc(S.yo.apellido)}</b><div class="meta">${esc(S.yo.puesto)} · ${esc(S.yo.rol)} · ${esc(S.yo.area_id)}</div></div>
     ${{ granted: '<p class="aviso ok">🔔 Notificaciones activadas en este celular</p>', denied: '<p class="aviso late">Notificaciones bloqueadas. Actívelas en Ajustes del teléfono → Aplicaciones → O&M Horus III (o Chrome) → Notificaciones.</p>', no: '' }[pushEstado()] ?? '<button class="btn primary" data-act="activar-push">Activar notificaciones</button>'}
+    ${esJefatura() ? '<a class="btn" href="#/semana">📋 Mi semana (mis tareas)</a>' : esGestor() ? '<a class="btn" href="#/tablero">📊 Tablero de indicadores</a>' : ''}
     <a class="btn" href="#/pendientes">Sincronización${S.pendientes ? ` (${S.pendientes} pendientes)` : ''}</a>
     <a class="btn" href="#/rechazados">Mis registros rechazados${S.rechazadas.length ? ` (${S.rechazadas.length})` : ''}</a>
     <button class="btn" data-act="refrescar">Actualizar datos</button>
@@ -886,6 +890,154 @@ document.addEventListener('change', async ev => {
 document.addEventListener('keyup', ev => { if (ev.target.dataset?.act === 'filtro-visita' && ev.key === 'Enter') render(); });
 
 
+// ------------------------------------------------------------------ TABLERO (paso 5A)
+const esJefatura = () => S.yo && (S.yo.rol === 'jefatura' || S.yo.es_admin);
+S.periodo = { tipo: 'mes', ref: null };
+const MESES_L = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const iso = d => d.toISOString().slice(0, 10);
+function rangoPeriodo() {
+  const P = S.periodo, hoy = hoyGT();
+  if (!P.ref) P.ref = new Date(Date.UTC(hoy.getUTCFullYear(), hoy.getUTCMonth(), hoy.getUTCDate()));
+  const r = P.ref;
+  if (P.tipo === 'semana') {
+    const { anio, semana, lunes } = semanaISO(r);
+    // la semana pertenece al mes de su jueves: el rango del jueves basta
+    const jue = new Date(lunes.getTime() + 3 * 864e5);
+    return { desde: iso(jue), hasta: iso(jue), titulo: `S${semana} · ${rangoSemana(lunes)} · S${String(semanaContrato(lunes)).padStart(2, '0')} contrato`, anio };
+  }
+  if (P.tipo === 'mes') {
+    const d = new Date(Date.UTC(r.getUTCFullYear(), r.getUTCMonth(), 1)), h = new Date(Date.UTC(r.getUTCFullYear(), r.getUTCMonth() + 1, 0));
+    return { desde: iso(d), hasta: iso(h), titulo: `${MESES_L[r.getUTCMonth()][0].toUpperCase() + MESES_L[r.getUTCMonth()].slice(1)} ${r.getUTCFullYear()}` };
+  }
+  return { desde: `${r.getUTCFullYear()}-01-01`, hasta: `${r.getUTCFullYear()}-12-31`, titulo: `Año ${r.getUTCFullYear()}` };
+}
+function moverPeriodo(paso) {
+  const P = S.periodo, r = P.ref;
+  if (P.tipo === 'semana') P.ref = new Date(r.getTime() + paso * 7 * 864e5);
+  else if (P.tipo === 'mes') P.ref = new Date(Date.UTC(r.getUTCFullYear(), r.getUTCMonth() + paso, 15));
+  else P.ref = new Date(Date.UTC(r.getUTCFullYear() + paso, 6, 1));
+}
+const color = pct => pct >= 90 ? 'ok' : pct >= 75 ? 'med' : 'bad';
+const barra = (lbl, pct, extra = '') => `<div class="hbar"><span class="l">${esc(lbl)}</span>
+  <span class="b"><i class="${color(pct)}" style="width:${Math.max(0, Math.min(100, pct))}%"></i></span><b>${pct}%</b>${extra}</div>`;
+
+async function vistaTablero() {
+  const R = rangoPeriodo();
+  const cab = `<div class="seg filtro">${['semana', 'mes', 'año'].map(t => `<button type="button" data-act="per-tipo" data-val="${t}" class="${S.periodo.tipo === (t === 'año' ? 'anio' : t) ? 'on' : ''}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div>
+    <div class="periodo"><button class="ic" data-act="per-mover" data-val="-1">‹</button><b>${esc(R.titulo)}</b><button class="ic" data-act="per-mover" data-val="1">›</button></div>`;
+  if (!online()) return marco('Tablero', cab + '<p class="vacio">El tablero necesita conexión a internet.</p>');
+  marco('Tablero', cab + '<div class="cargando">Calculando indicadores…</div>');
+  const { data: T, error } = await sb.rpc('tablero', { p_desde: R.desde, p_hasta: R.hasta });
+  if ((location.hash || (esJefatura() ? '#/tablero' : '#/semana')) !== '#/tablero') return;
+  if (error) return marco('Tablero', cab + `<p class="err">${esc(error.message)}</p>`);
+  S._tablero = T;
+  const C = T.cumplimiento, K = T.correctivos;
+  const porAprobar = T.aprobaciones.reduce((a, x) => a + x.registros, 0);
+  const tile = (v, l, cls = '') => `<div class="tile ${cls}"><b>${v}</b><span>${l}</span></div>`;
+  marco('Tablero', cab + `
+    <div class="kpi ${color(C.pct)}"><div class="big">${C.pct}%</div><div>Cumplimiento del preventivo<br><small>${C.tareas} tareas · ${C.ejecutados} de ${C.registros} registros ejecutados</small></div></div>
+    <div class="tiles">
+      ${tile(C.atrasados, 'Atrasados', C.atrasados ? 'bad' : '')}${tile(C.reprogramados, 'Reprogramados')}${tile(C.no_ejecutados, 'No ejecutados', C.no_ejecutados ? 'bad' : '')}
+      ${tile(K.abiertos + K.en_proceso, 'Correctivos abiertos', K.abiertos ? 'med' : '')}${tile(K.cerrados, 'Correctivos cerrados')}${tile(porAprobar, 'Por aprobar', porAprobar ? 'med' : '')}
+    </div>
+    ${T.por_semana.length > 1 ? `<h2>Cumplimiento por semana</h2><div class="vbars">${T.por_semana.map(s => `<div class="vb" title="${s.pct}%"><i class="${color(s.pct)}" style="height:${s.pct}%"></i><small>${s.pct}</small><span>S${s.semana}</span></div>`).join('')}</div>` : ''}
+
+    <h2>Cumplimiento por área</h2>
+    ${T.por_area.map(a => barra(a.nombre, a.pct, `<small>${a.tareas} tareas</small>`)).join('') || '<p class="meta">Sin datos</p>'}
+
+    <h2>Cumplimiento por técnico</h2>
+    ${T.por_tecnico.length ? `<div class="scroll"><table class="tabla t2"><tr><th>Persona</th><th>Ejec.</th><th>Aprob.</th><th>Rech.</th><th>No OK</th><th>Asig. pend.</th><th>Reprog.</th></tr>
+      ${T.por_tecnico.map(p => `<tr><td>${esc(p.persona)}<br><small>${esc(p.puesto || '')}</small></td><td>${p.ejecutadas}</td><td>${p.aprobadas}</td><td class="${p.rechazadas ? 'rojo' : ''}">${p.rechazadas}</td><td>${p.no_ok}</td><td class="${p.pendientes_asignadas ? 'rojo' : ''}">${p.pendientes_asignadas}</td><td>${p.reprogramadas}</td></tr>`).join('')}</table></div>` : '<p class="meta">Sin registros en el periodo</p>'}
+
+    <h2>Atrasadas y reprogramadas (${T.atrasadas.length})</h2>
+    ${T.atrasadas.length ? `<table class="tabla t2"><tr><th>Tarea</th><th>Área</th><th>Sem.</th><th>Pend.</th><th>Días</th></tr>
+      ${T.atrasadas.slice(0, 25).map(a => `<tr><td>${esc(a.codigo)}</td><td>${esc(a.area)}</td><td>S${a.semana}</td><td>${a.pendientes}/${a.total}</td><td class="${a.dias > 7 ? 'rojo' : ''}">${a.dias}</td></tr>`).join('')}</table>
+      ${T.atrasadas.length > 25 ? `<p class="meta">… y ${T.atrasadas.length - 25} más</p>` : ''}` : '<p class="aviso ok">Nada atrasado ✔</p>'}
+
+    <h2>Correctivos</h2>
+    <div class="tiles">${tile(K.abiertos, 'Abiertos', K.abiertos ? 'med' : '')}${tile(K.en_proceso, 'En proceso')}${tile(K.cerrados, 'Cerrados')}${tile(K.dias_cierre, 'Días prom. de cierre')}</div>
+    ${['por_prioridad', 'por_origen', 'por_tipo_equipo'].map(k => Object.keys(K[k]).length ? `<p class="meta"><b>${{ por_prioridad: 'Prioridad', por_origen: 'Origen', por_tipo_equipo: 'Tipo de equipo' }[k]}:</b> ${Object.entries(K[k]).map(([a, n]) => `${esc(a)} ${n}`).join(' · ')}</p>` : '').join('')}
+
+    <h2>Equipos con más fallas (Top 10)</h2>
+    ${T.equipos_no_ok.length ? `<table class="tabla t2"><tr><th>Equipo</th><th>Tipo</th><th>No OK</th><th>Fuera de criterio</th></tr>
+      ${T.equipos_no_ok.map(e => `<tr><td>${esc(e.equipo)}</td><td>${esc(e.tipo)}</td><td>${e.no_ok}</td><td>${e.nc}</td></tr>`).join('')}</table>` : '<p class="meta">Ningún equipo con fallas en el periodo</p>'}
+
+    <h2>Aprobaciones pendientes</h2>
+    ${T.aprobaciones.length ? `<table class="tabla t2"><tr><th>Aprobador</th><th>Registros</th><th>Días prom.</th><th>Máx.</th></tr>
+      ${T.aprobaciones.map(a => `<tr><td>${esc(a.aprobador)}</td><td>${a.registros}</td><td>${a.dias_prom}</td><td class="${a.dias_max > 3 ? 'rojo' : ''}">${a.dias_max}</td></tr>`).join('')}</table>` : '<p class="aviso ok">Todo aprobado ✔</p>'}
+
+    <p class="pie">Calculado ${fechaHora(T.generado)}. Cada tarea de la semana pesa igual; las que tienen varios equipos o repeticiones cuentan en proporción a lo hecho. Las tareas incluidas en una visita de checklist se cuentan con la visita.</p>
+    <button class="btn" data-act="per-csv">⬇ Descargar indicadores en Excel</button>`);
+}
+
+const _scripts = {};
+function cargarScript(src) {
+  return _scripts[src] ||= new Promise((ok, mal) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => { delete _scripts[src]; mal(new Error('No se pudo cargar ' + src)); }; document.head.append(s); });
+}
+function descargarBlob(blob, nombre) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nombre;
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+const XL = { azul: 'FF0D2D92', marino: 'FF333F50', encabezado: 'FF004080', claro: 'FFDCE6F1', gris: 'FFD9D9D9' };
+
+async function tableroExcel() {
+  const T = S._tablero; if (!T) return;
+  toast('Preparando Excel…');
+  await cargarScript('./vendor/exceljs.min.js');
+  const wb = new ExcelJS.Workbook(); wb.creator = 'O&M Horus III';
+  const ws = wb.addWorksheet('Indicadores', { views: [{ showGridLines: false }] });
+  ws.columns = [28, 14, 12, 12, 12, 12, 14, 14, 14].map(w => ({ width: w }));
+  ws.mergeCells('A1:I1'); Object.assign(ws.getCell('A1'), { value: 'Indicadores de mantenimiento – PFV Horus III' });
+  ws.getCell('A1').font = { bold: true, size: 14, color: { argb: 'FFFFFFFF' } };
+  ws.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: XL.azul } };
+  ws.getRow(1).height = 24;
+  ws.addRow([`Periodo: ${T.desde} a ${T.hasta}`, '', '', '', '', '', '', `Generado: ${fechaHora(T.generado)}`]).font = { italic: true, color: { argb: XL.marino } };
+  const seccion = t => { ws.addRow([]); const r = ws.addRow([t]); r.font = { bold: true, size: 12, color: { argb: XL.azul } }; };
+  const tabla = (cab, filas, pctCols = []) => {
+    const h = ws.addRow(cab);
+    h.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: XL.encabezado } }; c.alignment = { wrapText: true, vertical: 'middle' }; });
+    filas.forEach((f, i) => {
+      const r = ws.addRow(f);
+      r.eachCell({ includeEmpty: true }, (c, n) => {
+        if (n > cab.length) return;
+        c.border = { bottom: { style: 'thin', color: { argb: XL.gris } } };
+        if (i % 2) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: XL.claro } };
+        if (pctCols.includes(n)) c.numFmt = '0.0%';
+      });
+    });
+    return filas.length;
+  };
+  const C = T.cumplimiento;
+  seccion('1. Cumplimiento del preventivo');
+  tabla(['Indicador', 'Valor'], [['Cumplimiento', C.pct / 100], ['Tareas del periodo', C.tareas], ['Registros programados', C.registros], ['Registros ejecutados', C.ejecutados],
+    ['Atrasados', C.atrasados], ['Reprogramados', C.reprogramados], ['No ejecutados', C.no_ejecutados]]);
+  ws.getCell(`B${ws.rowCount - 6}`).numFmt = '0.0%';
+  if (T.por_semana.length) { seccion('Cumplimiento por semana'); tabla(['Semana ISO', 'Semana contrato', 'Cumplimiento'], T.por_semana.map(s => [`S${s.semana}`, `S${String(s.contrato).padStart(2, '0')}`, s.pct / 100]), [3]); }
+  seccion('2. Cumplimiento por área'); tabla(['Área', 'Tareas', 'Cumplimiento'], T.por_area.map(a => [a.nombre, a.tareas, a.pct / 100]), [3]);
+  seccion('3. Cumplimiento por técnico');
+  tabla(['Persona', 'Puesto', 'Ejecutadas', 'Aprobadas', 'Rechazadas', 'No OK', 'Asignadas', 'Asignadas pendientes', 'Reprogramadas'],
+    T.por_tecnico.map(p => [p.persona, p.puesto, p.ejecutadas, p.aprobadas, p.rechazadas, p.no_ok, p.asignadas, p.pendientes_asignadas, p.reprogramadas]));
+  seccion('4. Atrasadas y reprogramadas'); tabla(['Tarea', 'Área', 'Semana', 'Pendientes', 'Total', 'Días de atraso'], T.atrasadas.map(a => [a.codigo, a.area, `S${a.semana}`, a.pendientes, a.total, a.dias]));
+  const K = T.correctivos;
+  seccion('5. Correctivos');
+  tabla(['Concepto', 'Cantidad'], [['Abiertos', K.abiertos], ['En proceso', K.en_proceso], ['Cerrados', K.cerrados], ['Días promedio de cierre', K.dias_cierre],
+    ...Object.entries(K.por_prioridad).map(([k, v]) => [`Prioridad ${k}`, v]), ...Object.entries(K.por_origen).map(([k, v]) => [`Origen: ${k}`, v]),
+    ...Object.entries(K.por_tipo_equipo).map(([k, v]) => [`Equipo: ${k}`, v])]);
+  seccion('6. Equipos con más fallas (Top 10)'); tabla(['Equipo', 'Tipo', 'No OK', 'Fuera de criterio'], T.equipos_no_ok.map(e => [e.equipo, e.tipo, e.no_ok, e.nc]));
+  seccion('7. Aprobaciones pendientes'); tabla(['Aprobador', 'Registros', 'Días promedio', 'Días máximo'], T.aprobaciones.map(a => [a.aprobador, a.registros, a.dias_prom, a.dias_max]));
+  ws.addRow([]); ws.addRow(['Cada tarea de la semana pesa igual; las de varios equipos o repeticiones cuentan en proporción a lo hecho. Las tareas incluidas en una visita de checklist se cuentan con la visita.']).font = { italic: true, size: 9 };
+  ws.pageSetup = { paperSize: 1, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
+  const buf = await wb.xlsx.writeBuffer();
+  descargarBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Indicadores Horus III ${T.desde} a ${T.hasta}.xlsx`);
+}
+
+document.addEventListener('click', ev => {
+  const a = ev.target.closest('[data-act^="per-"]'); if (!a) return;
+  if (a.dataset.act === 'per-tipo') { S.periodo.tipo = a.dataset.val === 'año' ? 'anio' : a.dataset.val; return render(); }
+  if (a.dataset.act === 'per-mover') { moverPeriodo(+a.dataset.val); return render(); }
+  if (a.dataset.act === 'per-csv') tableroExcel().catch(e => toast(e.message, 'error'));
+});
+
 // ------------------------------------------------------------------ notificaciones push
 const pushPosible = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 const pushEstado = () => !pushPosible() ? 'no' : Notification.permission; // default | granted | denied | no
@@ -924,7 +1076,7 @@ navigator.serviceWorker?.addEventListener('message', ev => { if (ev.data?.tipo =
 function irA(h) { if (location.hash === h) render(); else location.hash = h; }
 function render() {
   if (!S.yo) return;
-  const h = location.hash || '#/semana';
+  const h = location.hash || (esJefatura() ? '#/tablero' : '#/semana');
   const [, ruta, arg] = h.split('/');
   if (!['tarea', 'corregir'].includes(ruta)) { if (S.borrador && !S.borrador.correccion && ruta !== 'tarea') S.borrador = S.borrador; }
   if (ruta === 'visita') return vistaVisita(decodeURIComponent(arg));
@@ -934,6 +1086,7 @@ function render() {
   if (ruta === 'corregir') return vistaCorregir(arg);
   if (ruta === 'avisos') return vistaAvisos();
   if (ruta === 'mas') return vistaMas();
+  if (ruta === 'tablero') return vistaTablero();
   if (ruta === 'aprobar') return vistaAprobar();
   if (ruta === 'ejecucion') return vistaEjecucion(arg);
   if (ruta === 'planificar') return vistaPlanificar();
