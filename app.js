@@ -1,5 +1,5 @@
 import { createClient } from './vendor/supabase.mjs'; // supabase-js 2.120.0 (incluida en la app para funcionar sin internet)
-import { SUPABASE_URL, SUPABASE_KEY, APP_VERSION, BUCKET } from './config.js';
+import { SUPABASE_URL, SUPABASE_KEY, APP_VERSION, BUCKET, VAPID_PUBLIC } from './config.js';
 import { kv, outbox, fotos, borrarTodo } from './local.js';
 import { esc, uuid, semanaISO, lunesISO, semanaContrato, rangoSemana, fechaHora, comprimir, ubicacion, toast } from './util.js';
 
@@ -272,6 +272,7 @@ function vistaSemana() {
   const pend = gs.filter(g => g.hechas < g.total), hechas = gs.filter(g => g.hechas === g.total);
   const vacio = !gs.length ? `<p class="vacio">No hay tareas para usted esta semana.${esGestor() ? '<br>Si la semana no se ha generado, la jefatura puede generarla.' : ''}</p>` : '';
   marco(`Hola, ${S.yo.nombre}`, `
+    ${avisoPush()}
     ${vacio}
     ${pend.length ? `<h2>Por hacer (${pend.length})</h2>${pend.map(tarjeta).join('')}` : ''}
     ${hechas.length ? `<details class="hechas"><summary>Ejecutadas (${hechas.length})</summary>${hechas.map(tarjeta).join('')}</details>` : ''}
@@ -491,6 +492,7 @@ function vistaAvisos() {
 function vistaMas() {
   marco('Más', `
     <div class="card"><b>${esc(S.yo.nombre)} ${esc(S.yo.apellido)}</b><div class="meta">${esc(S.yo.puesto)} · ${esc(S.yo.rol)} · ${esc(S.yo.area_id)}</div></div>
+    ${{ granted: '<p class="aviso ok">🔔 Notificaciones activadas en este celular</p>', denied: '<p class="aviso late">Notificaciones bloqueadas. Actívelas en Ajustes del teléfono → Aplicaciones → O&M Horus III (o Chrome) → Notificaciones.</p>', no: '' }[pushEstado()] ?? '<button class="btn primary" data-act="activar-push">Activar notificaciones</button>'}
     <a class="btn" href="#/pendientes">Sincronización${S.pendientes ? ` (${S.pendientes} pendientes)` : ''}</a>
     <a class="btn" href="#/rechazados">Mis registros rechazados${S.rechazadas.length ? ` (${S.rechazadas.length})` : ''}</a>
     <button class="btn" data-act="refrescar">Actualizar datos</button>
@@ -845,8 +847,14 @@ document.addEventListener('click', async ev => {
     if (n?.tipo === 'rechazada') return irA('#/rechazados');
     render();
   }
+  if (act === 'activar-push') {
+    const ok = await registrarPush(true);
+    toast(ok ? 'Notificaciones activadas' : Notification.permission === 'denied' ? 'Permiso denegado en el teléfono' : 'No se pudieron activar', ok ? 'ok' : 'error');
+    return render();
+  }
   if (act === 'salir') {
     if (S.pendientes && !confirm('Hay registros sin sincronizar; si cierra sesión se perderán. ¿Cerrar de todos modos?')) return;
+    await quitarPush();
     await sb.auth.signOut(); await borrarTodo(); location.hash = ''; location.reload();
   }
 });
@@ -876,6 +884,41 @@ document.addEventListener('change', async ev => {
   }
 });
 document.addEventListener('keyup', ev => { if (ev.target.dataset?.act === 'filtro-visita' && ev.key === 'Enter') render(); });
+
+
+// ------------------------------------------------------------------ notificaciones push
+const pushPosible = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const pushEstado = () => !pushPosible() ? 'no' : Notification.permission; // default | granted | denied | no
+function b64aBytes(b) { const s = atob((b + '='.repeat((4 - b.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(s, c => c.charCodeAt(0)); }
+async function registrarPush(preguntar) {
+  if (!pushPosible() || !S.yo || !online()) return false;
+  if (preguntar && Notification.permission === 'default') await Notification.requestPermission();
+  if (Notification.permission !== 'granted') return false;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64aBytes(VAPID_PUBLIC) });
+    const j = sub.toJSON();
+    const { error } = await sb.from('push_suscripciones').upsert({ persona_id: S.yo.id, endpoint: j.endpoint, claves: j.keys,
+      dispositivo: navigator.userAgent.slice(0, 120) }, { onConflict: 'endpoint' });
+    if (error) { console.warn('push', error.message); return false; }
+    return true;
+  } catch (e) { console.warn('push', e); return false; }
+}
+async function quitarPush() {
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    const sub = await reg?.pushManager.getSubscription();
+    if (sub) { await sb.from('push_suscripciones').delete().eq('endpoint', sub.endpoint); await sub.unsubscribe(); }
+  } catch { /* sin conexión: se limpia en el servidor cuando falle el envío */ }
+}
+function avisoPush() {
+  const e = pushEstado();
+  if (e === 'default') return `<div class="aviso push"><b>Active las notificaciones</b> para recibir en el celular las tareas asignadas, rechazos y correctivos.
+    <button class="btn primary" data-act="activar-push">Activar notificaciones</button></div>`;
+  return '';
+}
+navigator.serviceWorker?.addEventListener('message', ev => { if (ev.data?.tipo === 'abrir') { location.hash = ev.data.url; } });
 
 // ------------------------------------------------------------------ navegación
 function irA(h) { if (location.hash === h) render(); else location.hash = h; }
@@ -919,7 +962,7 @@ function escuchar() {
 // ------------------------------------------------------------------ arranque
 async function iniciarSesion() {
   $app.innerHTML = '<div class="cargando">Cargando…</div>';
-  try { await descargar(); }
+  try { await descargar(); registrarPush(false); }
   catch (e) {
     if (!(await leerCache())) return vistaLogin(e.message);
     toast('Trabajando con datos guardados en el teléfono', '');

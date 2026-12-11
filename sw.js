@@ -1,5 +1,5 @@
 // Service worker: guarda la app en el teléfono para que abra sin señal.
-const VERSION = 'oym-horus3-v0.4.0';
+const VERSION = 'oym-horus3-v0.5.0';
 const APP = ['./', './index.html', './app.css', './app.js', './config.js', './local.js', './util.js',
   './manifest.webmanifest', './vendor/supabase.mjs', './icons/icon-192.png', './icons/icon-512.png', './icons/logo-horus.png', './icons/logo-onyx.png'];
 const CDN = 'https://cdn.jsdelivr.net/';
@@ -27,4 +27,24 @@ self.addEventListener('fetch', e => {
       }).catch(() => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match('./index.html')))
     );
   }
+});
+
+// ---- Notificaciones push
+self.addEventListener('push', e => {
+  let d = {};
+  try { d = e.data.json(); } catch { d = { titulo: 'O&M Horus III', cuerpo: e.data?.text() || '' }; }
+  e.waitUntil(self.registration.showNotification(d.titulo || 'O&M Horus III', {
+    body: d.cuerpo || '', icon: './icons/icon-192.png', badge: './icons/icon-192.png',
+    tag: d.id, data: { url: d.url || '#/avisos' }, vibrate: [200, 100, 200],
+  }));
+});
+
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const url = e.notification.data?.url || '#/avisos';
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(cs => {
+    const c = cs.find(x => x.url.startsWith(self.registration.scope));
+    if (c) { c.postMessage({ tipo: 'abrir', url }); return c.focus(); }
+    return self.clients.openWindow('./' + url);
+  }));
 });
