@@ -1,5 +1,5 @@
 import { createClient } from './vendor/supabase.mjs'; // supabase-js 2.120.0 (incluida en la app para funcionar sin internet)
-import { SUPABASE_URL, SUPABASE_KEY, APP_VERSION, BUCKET, VAPID_PUBLIC } from './config.js';
+import { SUPABASE_URL, SUPABASE_KEY, APP_VERSION, BUCKET, VAPID_PUBLIC, CONTRATO_S01 } from './config.js';
 import { kv, outbox, fotos, borrarTodo } from './local.js';
 import { esc, uuid, hoyGT, semanaISO, lunesISO, semanaContrato, rangoSemana, fechaHora, comprimir, ubicacion, toast } from './util.js';
 
@@ -496,6 +496,7 @@ function vistaMas() {
   marco('Más', `
     <div class="card"><b>${esc(S.yo.nombre)} ${esc(S.yo.apellido)}</b><div class="meta">${esc(S.yo.puesto)} · ${esc(S.yo.rol)} · ${esc(S.yo.area_id)}</div></div>
     ${{ granted: '<p class="aviso ok">🔔 Notificaciones activadas en este celular</p>', denied: '<p class="aviso late">Notificaciones bloqueadas. Actívelas en Ajustes del teléfono → Aplicaciones → O&M Horus III (o Chrome) → Notificaciones.</p>', no: '' }[pushEstado()] ?? '<button class="btn primary" data-act="activar-push">Activar notificaciones</button>'}
+    ${esGestor() ? '<a class="btn primary" href="#/informe">📄 Informe semanal para garantías</a>' : ''}
     ${esJefatura() ? '<a class="btn" href="#/semana">📋 Mi semana (mis tareas)</a>' : esGestor() ? '<a class="btn" href="#/tablero">📊 Tablero de indicadores</a>' : ''}
     <a class="btn" href="#/pendientes">Sincronización${S.pendientes ? ` (${S.pendientes} pendientes)` : ''}</a>
     <a class="btn" href="#/rechazados">Mis registros rechazados${S.rechazadas.length ? ` (${S.rechazadas.length})` : ''}</a>
@@ -967,6 +968,7 @@ async function vistaTablero() {
       ${T.aprobaciones.map(a => `<tr><td>${esc(a.aprobador)}</td><td>${a.registros}</td><td>${a.dias_prom}</td><td class="${a.dias_max > 3 ? 'rojo' : ''}">${a.dias_max}</td></tr>`).join('')}</table>` : '<p class="aviso ok">Todo aprobado ✔</p>'}
 
     <p class="pie">Calculado ${fechaHora(T.generado)}. Cada tarea de la semana pesa igual; las que tienen varios equipos o repeticiones cuentan en proporción a lo hecho. Las tareas incluidas en una visita de checklist se cuentan con la visita.</p>
+    <a class="btn" href="#/informe">📄 Informe semanal para garantías</a>
     <button class="btn" data-act="per-csv">⬇ Descargar indicadores en Excel</button>`);
 }
 
@@ -1038,6 +1040,204 @@ document.addEventListener('click', ev => {
   if (a.dataset.act === 'per-csv') tableroExcel().catch(e => toast(e.message, 'error'));
 });
 
+// ------------------------------------------------------------------ INFORME SEMANAL (paso 5B)
+const MES3 = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+const DIAS_L = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const fD = d => new Date(d + 'T12:00:00Z');
+const dmy = d => { const x = fD(d); return `${String(x.getUTCDate()).padStart(2, '0')}/${String(x.getUTCMonth() + 1).padStart(2, '0')}/${x.getUTCFullYear()}`; };
+const corto = d => { const x = typeof d === 'string' ? fD(d) : d; return `${String(x.getUTCDate()).padStart(2, '0')}${MES3[x.getUTCMonth()]}`; };
+function semanaDeContrato(n) { const l = new Date(Date.parse(CONTRATO_S01) + (n - 1) * 7 * 864e5); return { ...semanaISO(l), lunes: l }; }
+function etiquetaSemana(I) {
+  const l = fD(I.lunes), d = new Date(l.getTime() + 6 * 864e5);
+  const cc = String(I.contrato).padStart(2, '0');
+  return { cc, pestana: `S${cc} ${corto(l)}-${corto(d)}${String(d.getUTCFullYear()).slice(2)}`,
+    rango: `${dmy(I.lunes)} al ${dmy(d.toISOString().slice(0, 10))}`, anioContrato: Math.ceil(I.contrato / 52) };
+}
+S.infSemana = null;
+async function vistaInforme() {
+  const actual = semanaContrato(S.semana.lunes);
+  if (!S.infSemana) S.infSemana = Math.max(1, actual);
+  const opciones = [...Array(Math.max(actual + 1, 1)).keys()].map(i => i + 1).reverse()
+    .map(n => { const w = semanaDeContrato(n); return `<option value="${n}" ${n === S.infSemana ? 'selected' : ''}>S${String(n).padStart(2, '0')} contrato · ${rangoSemana(w.lunes)} (S${w.semana} ISO)</option>`; }).join('');
+  const cab = `<label class="lbl">Semana del contrato<select data-act="inf-semana">${opciones}</select></label>`;
+  if (!online()) return marco('Informe semanal', cab + '<p class="vacio">El informe necesita conexión a internet.</p>', { atras: '#/mas' });
+  marco('Informe semanal', cab + '<div class="cargando">Preparando informe…</div>', { atras: '#/mas' });
+  const w = semanaDeContrato(S.infSemana);
+  const { data: I, error } = await sb.rpc('informe_semana', { p_anio: w.anio, p_semana: w.semana });
+  if (!location.hash.startsWith('#/informe')) return;
+  if (error) return marco('Informe semanal', cab + `<p class="err">${esc(error.message)}</p>`, { atras: '#/mas' });
+  S._informe = I;
+  const F = I.filas, n = e => F.filter(f => f.estado === e).length;
+  const ej = n('Ejecutada'), pct = F.length ? Math.round(1000 * ej / F.length) / 10 : 0;
+  const sinAprob = F.filter(f => f.firma === 'Pendiente de aprobación').length;
+  marco('Informe semanal', cab + `
+    <div class="tiles">
+      <div class="tile"><b>${F.length}</b><span>Programadas</span></div><div class="tile"><b>${ej}</b><span>Ejecutadas</span></div>
+      <div class="tile"><b>${pct}%</b><span>Cumplimiento</span></div><div class="tile ${n('Reprogramada') ? 'med' : ''}"><b>${n('Reprogramada')}</b><span>Reprogramadas</span></div>
+      <div class="tile ${F.filter(f => f.resultado === 'No OK').length ? 'bad' : ''}"><b>${F.filter(f => f.resultado === 'No OK').length}</b><span>No OK</span></div>
+      <div class="tile"><b>${I.fotos.length}</b><span>Fotos</span></div>
+    </div>
+    ${sinAprob ? `<p class="aviso late">${sinAprob} filas ejecutadas aún no están aprobadas; saldrán con la nota "Pendiente de aprobación".</p>` : ''}
+    <button class="btn primary big" data-act="inf-excel">⬇ Excel (para copiar y pegar)</button>
+    <button class="btn primary big" data-act="inf-pdf">⬇ PDF con portada</button>
+    <button class="btn" data-act="inf-zip" ${I.fotos.length ? '' : 'disabled'}>⬇ Fotos en .zip (${I.fotos.length})</button>
+    <p class="pie">Una fila por tarea y por día; las tareas de varios equipos salen en una sola fila con el avance (por ejemplo, 38 de 38 equipos). Correctivos de la semana: ${I.correctivos.length}.</p>`, { atras: '#/mas' });
+}
+
+async function informeExcel() {
+  const I = S._informe, E = etiquetaSemana(I);
+  await cargarScript('./vendor/exceljs.min.js');
+  const wb = new ExcelJS.Workbook(); wb.creator = 'O&M Horus III';
+  const ws = wb.addWorksheet(E.pestana, { views: [{ state: 'frozen', ySplit: 6 }] });
+  const anchos = [11, 13.9, 12, 13, 8, 30, 58, 13, 22, 20, 13, 13, 11, 34, 22];
+  ws.columns = anchos.map(w => ({ width: w }));
+  const AZUL = 'FF1F3A5F', AMARILLO = 'FFFFF9DB', GRIS = 'FF595959';
+  ws.getCell('A1').value = `Año ${E.anioContrato} · Semana ${E.cc} — ${E.rango} (lunes a domingo)`;
+  ws.getCell('A1').font = { bold: true, size: 13, color: { argb: AZUL } };
+  ws.getCell('A2').value = `Horus III · Semana ISO ${I.semana} de ${I.anio} · Generado desde O&M Horus III el ${fechaHora(new Date().toISOString())}`;
+  ws.getCell('A2').font = { size: 9.5, color: { argb: GRIS } };
+  const N = I.filas.length, fin = 6 + Math.max(N, 1);
+  [['A3', 'Programadas'], ['B3', { formula: `COUNTA(E7:E${fin})` }], ['C3', 'Ejecutadas'], ['D3', { formula: `COUNTIF(K7:K${fin},"Ejecutada")` }],
+   ['E3', 'Reprogramadas'], ['F3', { formula: `COUNTIF(K7:K${fin},"Reprogramada")` }], ['G3', 'No OK'], ['H3', { formula: `COUNTIF(M7:M${fin},"No OK")` }],
+   ['I3', '% Cumplimiento'], ['J3', { formula: 'IF(B3=0,0,D3/B3)' }]].forEach(([c, v]) => { ws.getCell(c).value = v; ws.getCell(c).font = { bold: true, size: 10, color: { argb: typeof v === 'string' ? AZUL : 'FF000000' } }; });
+  ws.getCell('J3').numFmt = '0.0%';
+  ws.getCell('A4').value = 'Generado automáticamente desde la app. Las filas ejecutadas que aún no tienen aprobación del supervisor llevan en Firma la nota "Pendiente de aprobación". Cada "No OK" abre un aviso correctivo.';
+  ws.getCell('A4').font = { size: 9, color: { argb: GRIS } };
+  const cab = ['Día', 'Fecha', 'Horario', 'Bloque', 'Item', 'Área / Sistema', 'Actividad', 'Frecuencia', 'Alcance / Nota', 'Responsable', 'Estado', 'Fecha Realizada', 'Resultado', 'Observaciones / Acción Correctiva', 'Firma'];
+  const h = ws.getRow(6); h.values = cab; h.height = 32;
+  h.eachCell(c => { c.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: AZUL } }; c.alignment = { wrapText: true, vertical: 'middle', horizontal: 'center' }; });
+  const borde = { style: 'thin', color: { argb: 'FFBFBFBF' } };
+  I.filas.forEach((f, i) => {
+    const fe = fD(f.fecha);
+    const bloque = f.horario || (f.frecuencia === 'Diario' ? 'Rutina diaria' : '');
+    const r = ws.getRow(7 + i);
+    r.values = [DIAS_L[fe.getUTCDay()], new Date(Date.UTC(fe.getUTCFullYear(), fe.getUTCMonth(), fe.getUTCDate())), f.horario || '', bloque, f.codigo,
+      f.seccion || f.area_nombre, f.actividad, f.frecuencia, f.alcance || '', f.responsable || f.area_nombre, f.estado,
+      f.fecha_realizada ? new Date(f.fecha_realizada + 'T00:00:00Z') : null, f.resultado || '', f.observaciones || '', f.firma || ''];
+    r.eachCell({ includeEmpty: true }, (c, n) => {
+      if (n > 15) return;
+      c.font = { size: n === 5 ? 9 : 10, bold: n === 5 }; c.alignment = { wrapText: true, vertical: 'top' };
+      c.border = { top: borde, bottom: borde, left: borde, right: borde };
+      if (n >= 10) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: AMARILLO } };
+    });
+    r.getCell(2).numFmt = 'ddd dd/mm/yyyy'; r.getCell(12).numFmt = 'dd/mm/yyyy';
+    if (f.resultado === 'No OK') r.getCell(13).font = { size: 10, bold: true, color: { argb: 'FFC00000' } };
+    if (f.firma === 'Pendiente de aprobación') r.getCell(15).font = { size: 10, italic: true, color: { argb: 'FFB45F06' } };
+  });
+  ws.dataValidations.add(`K7:K${fin}`, { type: 'list', allowBlank: true, formulae: ['"Pendiente,Ejecutada,Reprogramada,No ejecutada"'] });
+  ws.dataValidations.add(`M7:M${fin}`, { type: 'list', allowBlank: true, formulae: ['"OK,No OK,N/A"'] });
+  ws.autoFilter = `A6:O${fin}`;
+  ws.pageSetup = { paperSize: 1, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '6:6' };
+  // Correctivos de la semana
+  const wc = wb.addWorksheet('Correctivos');
+  wc.columns = [16, 14, 60, 12, 12, 18, 18].map(w => ({ width: w }));
+  const hc = wc.addRow(['Número', 'Equipo', 'Descripción', 'Prioridad', 'Estado', 'Abierto', 'Cerrado']);
+  hc.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: AZUL } }; });
+  I.correctivos.forEach(c => { const r = wc.addRow([c.numero, c.equipo || '', c.descripcion, c.prioridad, c.estado, fechaHora(c.abierto), c.cerrado ? fechaHora(c.cerrado) : '']); r.alignment = { wrapText: true, vertical: 'top' }; });
+  const buf = await wb.xlsx.writeBuffer();
+  descargarBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Programa Mant. Preventivo ${E.pestana}.xlsx`);
+}
+
+async function imagenDataURL(src) {
+  const b = await (await fetch(src)).blob();
+  return new Promise(ok => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(b); });
+}
+async function informePDF() {
+  const I = S._informe, E = etiquetaSemana(I);
+  await cargarScript('./vendor/jspdf.umd.min.js'); await cargarScript('./vendor/jspdf.plugin.autotable.min.js');
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ unit: 'mm', format: 'letter', orientation: 'portrait' });
+  // Portada: misma base del formato de informe
+  doc.addImage(await imagenDataURL('./icons/portada.jpg'), 'JPEG', 0, 0, 215.9, 279.4);
+  doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(15);
+  doc.text('PROGRAMA DE MANTENIMIENTO PREVENTIVO', 25, 80.5); doc.setFontSize(11); doc.setFont('helvetica', 'normal');
+  doc.text(`PFV Horus III · Informe semanal S${E.cc} del contrato`, 25, 86.5);
+  doc.setTextColor(51, 63, 80); doc.setFontSize(10); doc.setFont('helvetica', 'bold');
+  doc.text(`Periodo: ${E.rango}`, 114, 190.5); doc.setFont('helvetica', 'normal');
+  doc.text(`Semana ISO ${I.semana} de ${I.anio}`, 114, 195.5);
+  doc.text(`Fecha de emisión: ${dmy(new Date().toISOString().slice(0, 10))}`, 114, 200.5);
+  // Resumen + tabla
+  const F = I.filas, ej = F.filter(f => f.estado === 'Ejecutada').length;
+  const pct = F.length ? (100 * ej / F.length).toFixed(1) : '0.0';
+  doc.addPage('letter', 'landscape');
+  const W = doc.internal.pageSize.getWidth();
+  const encabezado = () => {
+    doc.setFillColor(217, 217, 217); doc.rect(0, 0, W, 12, 'F');
+    doc.setTextColor(51, 63, 80); doc.setFontSize(9); doc.setFont('helvetica', 'bold');
+    doc.text(`Programa Mant. Preventivo O&M Horus III · S${E.cc} contrato (${E.rango})`, 10, 7.8);
+    doc.setFont('helvetica', 'normal'); doc.text('Versión 1 · Generado con O&M Horus III', W - 10, 7.8, { align: 'right' });
+  };
+  encabezado();
+  doc.setFontSize(10); doc.setTextColor(31, 58, 95); doc.setFont('helvetica', 'bold');
+  doc.text(`Programadas: ${F.length}    Ejecutadas: ${ej}    Reprogramadas: ${F.filter(f => f.estado === 'Reprogramada').length}    No OK: ${F.filter(f => f.resultado === 'No OK').length}    Cumplimiento: ${pct}%`, 10, 19);
+  doc.autoTable({
+    startY: 23, margin: { top: 16, left: 8, right: 8, bottom: 12 }, theme: 'grid',
+    head: [['Día / Fecha', 'Item', 'Área / Sistema', 'Actividad', 'Frecuencia', 'Alcance', 'Responsable', 'Estado', 'F. realizada', 'Resultado', 'Observaciones', 'Firma']],
+    body: F.map(f => [`${DIAS_L[fD(f.fecha).getUTCDay()]}\n${dmy(f.fecha)}`, f.codigo, f.seccion || f.area_nombre, f.actividad, f.frecuencia, f.alcance || '',
+      f.responsable || f.area_nombre, f.estado, f.fecha_realizada ? dmy(f.fecha_realizada) : '', f.resultado || '', f.observaciones || '', f.firma || '']),
+    styles: { fontSize: 6.5, cellPadding: 1.2, overflow: 'linebreak', valign: 'top', lineColor: [191, 191, 191], lineWidth: .1 },
+    headStyles: { fillColor: [31, 58, 95], textColor: 255, fontStyle: 'bold', halign: 'center', fontSize: 6.5 },
+    columnStyles: { 0: { cellWidth: 17 }, 1: { cellWidth: 12, fontStyle: 'bold' }, 2: { cellWidth: 24 }, 3: { cellWidth: 56 }, 4: { cellWidth: 15 }, 5: { cellWidth: 18 },
+      6: { cellWidth: 20 }, 7: { cellWidth: 19 }, 8: { cellWidth: 14 }, 9: { cellWidth: 13 }, 10: { cellWidth: 32 }, 11: { cellWidth: 19 } },
+    alternateRowStyles: { fillColor: [242, 245, 250] },
+    didParseCell: d => {
+      if (d.section !== 'body') return;
+      if (d.column.index === 9 && d.cell.raw === 'No OK') { d.cell.styles.textColor = [192, 0, 0]; d.cell.styles.fontStyle = 'bold'; }
+      if (d.column.index === 11 && d.cell.raw === 'Pendiente de aprobación') { d.cell.styles.textColor = [180, 95, 6]; d.cell.styles.fontStyle = 'italic'; }
+    },
+    didDrawPage: () => encabezado(),
+  });
+  if (I.correctivos.length) {
+    doc.addPage('letter', 'landscape'); encabezado();
+    doc.setFontSize(11); doc.setTextColor(31, 58, 95); doc.setFont('helvetica', 'bold'); doc.text('Avisos correctivos de la semana', 10, 20);
+    doc.autoTable({ startY: 24, margin: { top: 16, left: 8, right: 8 }, theme: 'grid',
+      head: [['Número', 'Equipo', 'Descripción', 'Prioridad', 'Estado', 'Abierto', 'Cerrado']],
+      body: I.correctivos.map(c => [c.numero, c.equipo || '', c.descripcion, c.prioridad, c.estado, fechaHora(c.abierto), c.cerrado ? fechaHora(c.cerrado) : '']),
+      styles: { fontSize: 8, cellPadding: 1.5 }, headStyles: { fillColor: [31, 58, 95] }, columnStyles: { 2: { cellWidth: 110 } }, didDrawPage: () => encabezado() });
+  }
+  const tot = doc.getNumberOfPages();
+  for (let i = 2; i <= tot; i++) { doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120); doc.text(`Página ${i - 1} de ${tot - 1}`, doc.internal.pageSize.getWidth() - 10, doc.internal.pageSize.getHeight() - 5, { align: 'right' }); }
+  descargarBlob(doc.output('blob'), `Informe Mant. Preventivo ${E.pestana}.pdf`);
+}
+
+async function informeZip(btn) {
+  const I = S._informe, E = etiquetaSemana(I);
+  await cargarScript('./vendor/jszip.min.js');
+  const zip = new JSZip(), periodo = E.pestana, cuenta = {};
+  let hechas = 0, fallas = 0;
+  for (let i = 0; i < I.fotos.length; i += 100) {
+    const lote = I.fotos.slice(i, i + 100);
+    const { data, error } = await sb.storage.from(BUCKET).createSignedUrls(lote.map(f => f.ruta), 3600);
+    if (error) throw error;
+    const urls = Object.fromEntries(data.map(d => [d.path, d.signedUrl]));
+    await Promise.all(lote.map(async f => {
+      try {
+        const b = await (await fetch(urls[f.ruta])).blob();
+        const base = `${f.item}/${periodo}/${f.ubicacion}/${(f.equipo || f.item).replace(/[\\/:*?"<>|]/g, '-')}`;
+        cuenta[base] = (cuenta[base] || 0) + 1;
+        zip.file(`${base}_${cuenta[base]}.${f.ruta.endsWith('.png') ? 'png' : 'jpg'}`, b);
+      } catch { fallas++; }
+      hechas++; if (btn) btn.textContent = `Descargando fotos… ${hechas}/${I.fotos.length}`;
+    }));
+  }
+  if (btn) btn.textContent = 'Comprimiendo…';
+  const blob = await zip.generateAsync({ type: 'blob' });
+  descargarBlob(blob, `Fotos ${periodo}.zip`);
+  if (fallas) toast(`${fallas} fotos no se pudieron descargar`, 'error');
+}
+
+document.addEventListener('change', ev => { if (ev.target.dataset?.act === 'inf-semana') { S.infSemana = +ev.target.value; render(); } });
+document.addEventListener('click', async ev => {
+  const a = ev.target.closest('[data-act^="inf-"]'); if (!a || a.tagName === 'SELECT') return;
+  const txt = a.textContent; a.disabled = true;
+  try {
+    if (a.dataset.act === 'inf-excel') { a.textContent = 'Generando Excel…'; await informeExcel(); }
+    if (a.dataset.act === 'inf-pdf') { a.textContent = 'Generando PDF…'; await informePDF(); }
+    if (a.dataset.act === 'inf-zip') await informeZip(a);
+  } catch (e) { toast(e.message || String(e), 'error'); }
+  a.disabled = false; a.textContent = txt;
+});
+
 // ------------------------------------------------------------------ notificaciones push
 const pushPosible = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 const pushEstado = () => !pushPosible() ? 'no' : Notification.permission; // default | granted | denied | no
@@ -1087,6 +1287,7 @@ function render() {
   if (ruta === 'avisos') return vistaAvisos();
   if (ruta === 'mas') return vistaMas();
   if (ruta === 'tablero') return vistaTablero();
+  if (ruta === 'informe') return vistaInforme();
   if (ruta === 'aprobar') return vistaAprobar();
   if (ruta === 'ejecucion') return vistaEjecucion(arg);
   if (ruta === 'planificar') return vistaPlanificar();

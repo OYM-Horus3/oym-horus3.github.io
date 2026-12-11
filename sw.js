@@ -1,5 +1,5 @@
 // Service worker: guarda la app en el teléfono para que abra sin señal.
-const VERSION = 'oym-horus3-v0.6.0';
+const VERSION = 'oym-horus3-v0.7.0';
 const APP = ['./', './index.html', './app.css', './app.js', './config.js', './local.js', './util.js',
   './manifest.webmanifest', './vendor/supabase.mjs', './icons/icon-192.png', './icons/icon-512.png', './icons/logo-horus.png', './icons/logo-onyx.png'];
 const CDN = 'https://cdn.jsdelivr.net/';
@@ -21,7 +21,7 @@ self.addEventListener('fetch', e => {
   // archivos de la app y librerías: red primero, caché si no hay señal
   if (url.startsWith(self.location.origin) || url.startsWith(CDN)) {
     e.respondWith(
-      fetch(e.request).then(r => {
+      fetch(e.request, { cache: 'no-cache' }).then(r => {
         if (r.ok) { const copia = r.clone(); caches.open(VERSION).then(c => c.put(e.request, copia)); }
         return r;
       }).catch(() => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match('./index.html')))
