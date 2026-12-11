@@ -10,7 +10,7 @@ const $app = document.getElementById('app');
 const S = {
   user: null, yo: null,
   tareas: new Map(), checklists: new Map(), equipos: new Map(),
-  prog: [], rechazadas: [], avisos: [],
+  prog: [], rechazadas: [], avisos: [], personas: new Map(), correctivos: [], porAprobar: 0,
   pendientes: 0, sincronizando: false, ultimaSync: null,
   semana: semanaISO(),
   borrador: null,          // registro en edición
@@ -23,6 +23,7 @@ async function guardarCache() {
     yo: S.yo, tareas: [...S.tareas.values()], checklists: [...S.checklists.values()],
     equipos: [...S.equipos.values()], prog: S.prog, rechazadas: S.rechazadas, avisos: S.avisos,
     semana: S.semana, ultimaSync: S.ultimaSync,
+    personas: [...S.personas.values()], correctivos: S.correctivos, porAprobar: S.porAprobar,
   });
 }
 async function leerCache() {
@@ -33,6 +34,8 @@ async function leerCache() {
   S.checklists = new Map((c.checklists || []).map(x => [x.id, x]));
   S.equipos = new Map((c.equipos || []).map(e => [e.id, e]));
   S.ultimaSync = c.ultimaSync;
+  S.personas = new Map((c.personas || []).map(x => [x.id, x]));
+  S.correctivos = c.correctivos || []; S.porAprobar = c.porAprobar || 0;
   return !!S.yo;
 }
 
@@ -45,7 +48,7 @@ async function descargar() {
   S.yo = yo;
   S.semana = semanaISO();
   const { anio, semana } = S.semana;
-  const [t, c, i, e, p, r, a] = await Promise.all([
+  const [t, c, i, e, p, r, a, pe, co, pa] = await Promise.all([
     sb.from('tareas_plan').select('id,codigo,seccion,actividad,frecuencia,veces_semana,area_id,responsable_texto,asignacion,tipo_equipo,checklist_id,acepta_captura,cubierta_por').eq('activo', true),
     sb.from('checklists').select('id,codigo,nombre,tipo_equipo,notas').eq('activo', true),
     sb.from('checklist_items').select('*').order('numero'),
@@ -55,8 +58,14 @@ async function descargar() {
     sb.from('ejecuciones').select('id,programacion_id,resultado,observaciones,motivo_rechazo,aprobado_en,fin')
       .eq('persona_id', yo.id).eq('estado_aprob', 'Rechazada'),
     sb.from('notificaciones').select('*').order('creada_en', { ascending: false }).limit(50),
+    sb.from('personas').select('id,codigo,nombre,apellido,puesto,rol,area_id,activo').eq('activo', true).order('nombre'),
+    sb.from('correctivos').select('*').order('abierto_en', { ascending: false }).limit(300),
+    sb.from('ejecuciones').select('id', { count: 'exact', head: true }).eq('estado_aprob', 'Pendiente').neq('persona_id', yo.id),
   ]);
-  for (const x of [t, c, i, e, p, r, a]) if (x.error) throw x.error;
+  for (const x of [t, c, i, e, p, r, a, pe, co, pa]) if (x.error) throw x.error;
+  S.personas = new Map(pe.data.map(x => [x.id, x]));
+  S.correctivos = co.data;
+  S.porAprobar = yo.rol === 'tecnico' ? 0 : (pa.count || 0);
   S.tareas = new Map(t.data.map(x => [x.id, x]));
   const items = new Map();
   for (const it of i.data) { if (!items.has(it.checklist_id)) items.set(it.checklist_id, []); items.get(it.checklist_id).push(it); }
@@ -202,13 +211,20 @@ function marco(titulo, cuerpo, { atras } = {}) {
   </header>
   <div id="estado" class="estado"></div>
   <main>${cuerpo}</main>
-  <nav class="tabs">
-    <a href="#/semana" class="${location.hash.startsWith('#/semana') || location.hash === '' ? 'act' : ''}">📋<span>Mi semana</span></a>
-    <a href="#/pendientes" class="${location.hash.startsWith('#/pendientes') ? 'act' : ''}">⟳<span>Sincronizar</span><i data-badge="pend"></i></a>
-    <a href="#/rechazados" class="${location.hash.startsWith('#/rechazados') ? 'act' : ''}">↩<span>Rechazados</span>${S.rechazadas.length ? `<i>${S.rechazadas.length}</i>` : ''}</a>
-    <a href="#/mas" class="${location.hash.startsWith('#/mas') ? 'act' : ''}">☰<span>Más</span></a>
-  </nav>`;
+  <nav class="tabs">${pestanas()}</nav>`;
   pintarBarra();
+}
+
+function pestanas() {
+  const h = location.hash || '#/semana';
+  const tab = (ruta, ico, txt, badge = '') => `<a href="#/${ruta}" class="${h.startsWith('#/' + ruta) || (ruta === 'semana' && (h === '' || h.startsWith('#/visita') || h.startsWith('#/tarea'))) ? 'act' : ''}">${ico}<span>${txt}</span>${badge}</a>`;
+  const abiertos = misCorrectivos().filter(c => c.estado !== 'Cerrado').length;
+  if (esGestor()) return tab('semana', '📋', 'Mi semana') + tab('planificar', '🗓', 'Planificar')
+    + tab('aprobar', '✔', 'Aprobar', S.porAprobar ? `<i>${S.porAprobar}</i>` : '')
+    + tab('correctivos', '🔧', 'Correctivos', abiertos ? `<i>${abiertos}</i>` : '') + tab('mas', '☰', 'Más', '<i data-badge="pend"></i>');
+  return tab('semana', '📋', 'Mi semana') + tab('correctivos', '🔧', 'Correctivos', abiertos ? `<i>${abiertos}</i>` : '')
+    + tab('rechazados', '↩', 'Rechazados', S.rechazadas.length ? `<i>${S.rechazadas.length}</i>` : '')
+    + tab('pendientes', '⟳', 'Sincronizar', '<i data-badge="pend"></i>') + tab('mas', '☰', 'Más');
 }
 
 function vistaLogin(msg = '') {
@@ -475,10 +491,315 @@ function vistaAvisos() {
 function vistaMas() {
   marco('Más', `
     <div class="card"><b>${esc(S.yo.nombre)} ${esc(S.yo.apellido)}</b><div class="meta">${esc(S.yo.puesto)} · ${esc(S.yo.rol)} · ${esc(S.yo.area_id)}</div></div>
+    <a class="btn" href="#/pendientes">Sincronización${S.pendientes ? ` (${S.pendientes} pendientes)` : ''}</a>
+    <a class="btn" href="#/rechazados">Mis registros rechazados${S.rechazadas.length ? ` (${S.rechazadas.length})` : ''}</a>
     <button class="btn" data-act="refrescar">Actualizar datos</button>
     <button class="btn" data-act="salir">Cerrar sesión</button>
     <p class="pie">O&amp;M Horus III v${APP_VERSION} · Horus energy · Grupo Onyx</p>`);
 }
+
+// ================================================================== SUPERVISIÓN (paso 4A)
+const nombre = id => { const p = S.personas.get(id); return p ? `${p.nombre} ${p.apellido}` : '—'; };
+const gestionaArea = area => S.yo.es_admin || (esGestor() && area === S.yo.area_id) || (!area && S.yo.rol === 'jefatura' && S.yo.area_id === 'MANTO');
+function misCorrectivos() {
+  if (!S.yo) return [];
+  return S.correctivos.filter(c => esGestor() ? gestionaArea(c.area_id) || c.responsable_id === S.yo.id : c.responsable_id === S.yo.id);
+}
+const necesitaRed = titulo => { marco(titulo, '<p class="vacio">Esta pantalla necesita conexión a internet.</p>'); };
+async function urlsFirmadas(rutas) {
+  if (!rutas.length) return {};
+  const { data, error } = await sb.storage.from(BUCKET).createSignedUrls(rutas, 3600);
+  if (error) return {};
+  return Object.fromEntries((data || []).map(d => [d.path, d.signedUrl]));
+}
+async function progPorIds(ids) {
+  const falt = [...new Set(ids)].filter(id => !S.prog.some(p => p.id === id));
+  if (falt.length) {
+    const { data } = await sb.from('programacion').select('*').in('id', falt);
+    for (const p of data || []) S.prog.push(p);
+  }
+}
+
+// ---------------- Aprobar
+S.selAprob = new Set();
+async function vistaAprobar() {
+  if (!online()) return necesitaRed('Aprobar');
+  marco('Aprobar', '<div class="cargando">Cargando registros…</div>');
+  const { data, error } = await sb.from('ejecuciones')
+    .select('id,programacion_id,persona_id,resultado,observaciones,fin,lat,lon,evidencias(id,ruta,tipo),checklist_respuestas(item_id,conforme)')
+    .eq('estado_aprob', 'Pendiente').neq('persona_id', S.yo.id).order('fin', { ascending: false }).limit(300);
+  if (error) return marco('Aprobar', `<p class="err">${esc(error.message)}</p>`);
+  await progPorIds(data.map(e => e.programacion_id));
+  const lista = data.filter(e => { const p = S.prog.find(x => x.id === e.programacion_id); return p && gestionaArea(tarea(p).area_id); });
+  S.porAprobar = lista.length;
+  S._aprob = lista;
+  const urls = await urlsFirmadas(lista.flatMap(e => (e.evidencias || []).filter(v => v.tipo !== 'firma').slice(0, 3).map(v => v.ruta)));
+  marco('Aprobar', lista.length ? `
+    <div class="acciones">
+      <button class="btn" data-act="sel-todas">${S.selAprob.size === lista.length ? 'Quitar selección' : 'Seleccionar todas'}</button>
+      <button class="btn primary" data-act="aprobar-sel" ${S.selAprob.size ? '' : 'disabled'}>Aprobar (${S.selAprob.size})</button>
+    </div>
+    ${lista.map(e => {
+      const p = S.prog.find(x => x.id === e.programacion_id), t = tarea(p), q = equipo(p);
+      const nc = (e.checklist_respuestas || []).filter(r => r.conforme === false).length;
+      return `<div class="card aprob ${S.selAprob.has(e.id) ? 'sel' : ''}">
+        <label class="chk"><input type="checkbox" data-act="sel-aprob" data-id="${e.id}" ${S.selAprob.has(e.id) ? 'checked' : ''}></label>
+        <a href="#/ejecucion/${e.id}" class="cuerpo">
+          <div class="row1"><b>${esc(t.codigo)}</b>${q ? `<span>${esc(q.codigo)}</span>` : ''}
+            <span class="tag ${e.resultado === 'OK' ? 'ok' : e.resultado === 'No OK' ? 'late' : ''}">${esc(e.resultado)}</span>${nc ? `<span class="tag late">${nc} NC</span>` : ''}</div>
+          <div class="meta">${esc(nombre(e.persona_id))} · ${fechaHora(e.fin)}</div>
+          <div class="mini">${(e.evidencias || []).slice(0, 3).map(v => urls[v.ruta] ? `<img src="${urls[v.ruta]}" alt="" loading="lazy">` : '').join('')}</div>
+        </a></div>`;
+    }).join('')}` : '<p class="vacio">No hay registros por aprobar. ✔</p>');
+}
+
+async function vistaEjecucion(id) {
+  if (!online()) return necesitaRed('Registro');
+  const { data: e, error } = await sb.from('ejecuciones')
+    .select('*,evidencias(id,ruta,tipo,tomada_en),checklist_respuestas(item_id,marca,valor_numero,valor_texto,conforme)').eq('id', id).maybeSingle();
+  if (error || !e) return marco('Registro', `<p class="err">${esc(error?.message || 'No encontrado')}</p>`);
+  await progPorIds([e.programacion_id]);
+  const p = S.prog.find(x => x.id === e.programacion_id), t = tarea(p), q = equipo(p);
+  const chk = t.checklist_id ? S.checklists.get(t.checklist_id) : null;
+  const urls = await urlsFirmadas([...(e.evidencias || []).map(v => v.ruta), e.firma_ruta].filter(Boolean));
+  const resp = new Map((e.checklist_respuestas || []).map(r => [r.item_id, r]));
+  const valor = (i, r) => !r ? '—' : i.tipo_dato === 'marca' ? (r.marca ? 'Completo' : 'Incompleto')
+    : i.tipo_dato === 'numero' ? `${r.valor_numero ?? '—'} ${esc(i.unidad || '')}` : esc(r.valor_texto ?? '—');
+  const puede = e.estado_aprob === 'Pendiente' && e.persona_id !== S.yo.id && gestionaArea(t.area_id);
+  marco(t.codigo + (q ? ' · ' + q.codigo : ''), `
+    <p class="act">${esc(t.actividad)}</p>
+    <p class="meta">${esc(nombre(e.persona_id))} · ${fechaHora(e.fin)} · Estado: <b>${esc(e.estado_aprob)}</b></p>
+    <div class="row1"><span class="tag ${e.resultado === 'OK' ? 'ok' : 'late'}">${esc(e.resultado)}</span>
+      ${e.lat ? `<a href="https://maps.google.com/?q=${e.lat},${e.lon}" target="_blank" rel="noopener">Ver ubicación GPS</a>` : '<span class="meta">Sin GPS</span>'}</div>
+    ${e.observaciones ? `<p>${esc(e.observaciones)}</p>` : ''}
+    <h2>Evidencia</h2>
+    <div class="galeria">${(e.evidencias || []).map(v => urls[v.ruta] ? `<a href="${urls[v.ruta]}" target="_blank" rel="noopener"><img src="${urls[v.ruta]}" alt=""></a>` : '').join('') || '<p class="meta">Sin fotos</p>'}</div>
+    ${chk ? `<h2>${esc(chk.nombre)}</h2><table class="tabla">${chk.items.filter(i => resp.has(i.id)).map(i => { const r = resp.get(i.id);
+      return `<tr class="${r.conforme === false ? 'nc' : ''}"><td>${i.numero}</td><td>${esc(i.actividad)}</td><td>${valor(i, r)}</td></tr>`; }).join('')}</table>` : ''}
+    ${e.firma_ruta && urls[e.firma_ruta] ? `<h2>Firma</h2><img class="firma" src="${urls[e.firma_ruta]}" alt="Firma">` : ''}
+    ${puede ? `
+      <button class="btn primary big" data-act="aprobar-una" data-id="${e.id}">Aprobar</button>
+      <label class="lbl">Motivo de rechazo<textarea id="motivo" rows="2" placeholder="Ej.: falta foto de la placa del equipo"></textarea></label>
+      <button class="btn danger" data-act="rechazar" data-id="${e.id}">Rechazar y devolver al técnico</button>` : ''}
+  `, { atras: '#/aprobar' });
+}
+
+// ---------------- Planificar
+function gruposPlan() {
+  const filas = S.prog.filter(p => { const t = tarea(p); return t.id && !t.cubierta_por && gestionaArea(t.area_id) && p.estado !== 'Ejecutada'; });
+  const g = new Map();
+  for (const p of filas) {
+    const k = `${p.tarea_id}|${p.anio}|${p.semana_iso}`;
+    if (!g.has(k)) g.set(k, { key: k, tarea: tarea(p), semana: p.semana_iso, filas: [] });
+    g.get(k).filas.push(p);
+  }
+  return [...g.values()].map(x => ({ ...x, sinAsignar: x.filas.filter(f => !f.asignado_a).length }))
+    .sort((a, b) => (b.sinAsignar > 0) - (a.sinAsignar > 0) || a.tarea.codigo.localeCompare(b.tarea.codigo, 'es', { numeric: true }));
+}
+function vistaPlanificar() {
+  const gs = gruposPlan();
+  const sin = gs.filter(g => g.sinAsignar && g.tarea.asignacion === 'asignada');
+  const resto = gs.filter(g => !(g.sinAsignar && g.tarea.asignacion === 'asignada'));
+  const fila = g => {
+    const asig = [...new Set(g.filas.map(f => f.asignado_a).filter(Boolean))].map(nombre);
+    return `<a class="card" href="#/asignar/${encodeURIComponent(g.key)}">
+      <div class="row1"><b>${esc(g.tarea.codigo)}</b>${g.filas.length > 1 ? `<span class="cnt">${g.filas.length - g.sinAsignar}/${g.filas.length} asignadas</span>` : ''}
+        ${g.filas.some(f => f.estado === 'Atrasada') ? '<span class="tag late">Atrasada</span>' : ''}${g.filas.some(f => f.estado === 'Reprogramada') ? '<span class="tag">Reprogramada</span>' : ''}</div>
+      <div class="act">${esc(g.tarea.actividad)}</div>
+      <div class="meta">${esc(g.tarea.frecuencia)} · ${esc(g.tarea.area_id || g.tarea.responsable_texto || '')}${asig.length ? ' · ' + esc(asig.join(', ')) : g.tarea.asignacion === 'libre' ? ' · libre para el área' : ''}</div></a>`;
+  };
+  marco('Planificar semana', `
+    ${sin.length ? `<h2>Por asignar (${sin.length})</h2>${sin.map(fila).join('')}` : '<p class="aviso ok">Todas las tareas que requieren asignación ya tienen responsable.</p>'}
+    ${resto.length ? `<details class="hechas"><summary>Otras tareas pendientes (${resto.length})</summary>${resto.map(fila).join('')}</details>` : ''}`);
+}
+
+function vistaAsignar(key) {
+  const g = gruposPlan().find(x => x.key === key);
+  if (!g) return irA('#/planificar');
+  const { lunes } = S.semana;
+  const dias = [...Array(7)].map((_, i) => new Date(lunes.getTime() + i * 864e5));
+  const DIAS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+  const area = g.tarea.area_id;
+  const gente = [...S.personas.values()].filter(p => S.yo.es_admin || !area || p.area_id === area || (area === 'CAMPO' && p.puesto === 'Mecánico'))
+    .sort((a, b) => a.nombre.localeCompare(b.nombre));
+  const porEq = !!g.filas[0].equipo_id;
+  S._asig = S._asig?.key === key ? S._asig : { key, sel: new Set(g.filas.filter(f => !f.asignado_a).map(f => f.id)) };
+  marco(g.tarea.codigo, `
+    <p class="act">${esc(g.tarea.actividad)}</p>
+    <p class="meta">${esc(g.tarea.frecuencia)} · ${g.filas.length} registro${g.filas.length > 1 ? 's' : ''} pendiente${g.filas.length > 1 ? 's' : ''}</p>
+    <label class="lbl">Asignar a<select id="a-persona"><option value="">— Elegir persona —</option>
+      ${gente.map(p => `<option value="${p.id}">${esc(p.nombre)} ${esc(p.apellido)} · ${esc(p.puesto)}</option>`).join('')}</select></label>
+    <label class="lbl">Día<select id="a-dia"><option value="">Cualquier día de la semana</option>
+      ${dias.map((d, i) => `<option value="${d.toISOString().slice(0, 10)}">${DIAS[i]} ${d.getUTCDate()}/${d.getUTCMonth() + 1}</option>`).join('')}</select></label>
+    <label class="lbl">Horario<select id="a-horario"><option value="">Sin horario</option><option>Mañana</option><option>Tarde</option><option>Turno completo</option></select></label>
+    ${porEq ? `<h2>Equipos (${S._asig.sel.size} seleccionados)</h2>
+      <div class="acciones"><button class="btn" data-act="asig-todos">Todos</button><button class="btn" data-act="asig-ninguno">Ninguno</button></div>
+      <div class="lista">${g.filas.map(f => ({ f, e: equipo(f) })).sort((a, b) => (a.e?.codigo || '').localeCompare(b.e?.codigo || '', 'es', { numeric: true }))
+        .map(({ f, e }) => `<label class="item"><input type="checkbox" data-act="asig-sel" data-id="${f.id}" ${S._asig.sel.has(f.id) ? 'checked' : ''}>
+          <b>${esc(e?.codigo || '')}</b><span>${f.asignado_a ? esc(nombre(f.asignado_a)) : 'Sin asignar'}</span></label>`).join('')}</div>` : ''}
+    <button class="btn primary big" data-act="asignar" data-key="${esc(key)}">Asignar</button>
+    <h2>Otras acciones</h2>
+    <label class="lbl">Nota (motivo)<textarea id="a-nota" rows="2" placeholder="Ej.: lluvia, falta de repuesto, corte programado"></textarea></label>
+    <div class="acciones"><button class="btn" data-act="reprogramar" data-key="${esc(key)}">Reprogramar</button>
+      <button class="btn danger" data-act="no-ejecutada" data-key="${esc(key)}">No ejecutada</button></div>
+  `, { atras: '#/planificar' });
+}
+
+async function actualizarProg(ids, cambios, ok) {
+  if (!online()) return toast('Necesita conexión', 'error');
+  if (!ids.length) return toast('No hay registros seleccionados', 'error');
+  for (let i = 0; i < ids.length; i += 100) {
+    const { error } = await sb.from('programacion').update(cambios).in('id', ids.slice(i, i + 100));
+    if (error) return toast(error.message, 'error');
+  }
+  for (const p of S.prog) if (ids.includes(p.id)) Object.assign(p, cambios);
+  await guardarCache();
+  toast(ok, 'ok');
+  S._asig = null;
+  irA('#/planificar');
+}
+
+// ---------------- Correctivos
+S.filtroCorr = 'Abierto';
+function vistaCorrectivos() {
+  const todos = misCorrectivos();
+  const est = S.filtroCorr;
+  const lista = todos.filter(c => est === 'Abiertos' ? c.estado !== 'Cerrado' : c.estado === est || (est === 'Abierto' && c.estado === 'Abierto'));
+  const ord = { Alta: 0, Media: 1, Baja: 2 };
+  lista.sort((a, b) => ord[a.prioridad] - ord[b.prioridad] || b.abierto_en.localeCompare(a.abierto_en));
+  const cuenta = e => todos.filter(c => c.estado === e).length;
+  marco('Correctivos', `
+    <div class="seg filtro">${['Abierto', 'En proceso', 'Cerrado'].map(e => `<button type="button" data-act="filtro-corr" data-val="${e}" class="${est === e ? 'on' : ''}">${e} (${cuenta(e)})</button>`).join('')}</div>
+    ${lista.length ? lista.map(c => {
+      const q = c.equipo_id ? S.equipos.get(c.equipo_id) : null;
+      return `<a class="card pr-${c.prioridad}" href="#/correctivo/${c.id}">
+        <div class="row1"><b>${esc(c.numero)}</b>${q ? `<span>${esc(q.codigo)}</span>` : ''}<span class="tag ${c.prioridad === 'Alta' ? 'late' : ''}">${esc(c.prioridad)}</span></div>
+        <div class="act">${esc(c.descripcion)}</div>
+        <div class="meta">${fechaHora(c.abierto_en)} · ${c.responsable_id ? esc(nombre(c.responsable_id)) : 'Sin responsable'}</div></a>`;
+    }).join('') : '<p class="vacio">No hay correctivos en este estado.</p>'}`);
+}
+
+async function vistaCorrectivo(id) {
+  const c = S.correctivos.find(x => x.id === id);
+  if (!c) return irA('#/correctivos');
+  const q = c.equipo_id ? S.equipos.get(c.equipo_id) : null;
+  const gestor = gestionaArea(c.area_id);
+  const puedeCerrar = c.estado !== 'Cerrado' && (gestor || c.responsable_id === S.yo.id);
+  let evid = [];
+  if (online()) {
+    const { data } = await sb.from('evidencias').select('id,ruta').or(`correctivo_id.eq.${c.id}${c.origen_ejecucion_id ? `,ejecucion_id.eq.${c.origen_ejecucion_id}` : ''}`);
+    evid = data || [];
+  }
+  const urls = await urlsFirmadas(evid.map(v => v.ruta));
+  if (!S.borrador || S.borrador.correctivo !== id) S.borrador = { correctivo: id, fotos: [], observaciones: '' };
+  const ths = (await Promise.all(S.borrador.fotos.map(async fid => { const f = await fotos.get(fid); return f ? `<div class="th"><img src="${URL.createObjectURL(f.blob)}" alt=""><button type="button" data-act="quitar-foto" data-id="${fid}">✕</button></div>` : ''; }))).join('');
+  const gente = [...S.personas.values()].filter(p => S.yo.es_admin || !c.area_id || p.area_id === c.area_id);
+  marco(c.numero, `
+    <div class="row1"><span class="tag">${esc(c.estado)}</span><span class="tag ${c.prioridad === 'Alta' ? 'late' : ''}">Prioridad ${esc(c.prioridad)}</span>${q ? `<b>${esc(q.codigo)}</b>` : ''}</div>
+    <p class="act">${esc(c.descripcion)}</p>
+    <p class="meta">Abierto ${fechaHora(c.abierto_en)} por ${esc(nombre(c.abierto_por))}${c.cerrado_en ? ` · Cerrado ${fechaHora(c.cerrado_en)}` : ''}</p>
+    ${c.origen_ejecucion_id && esGestor() ? `<a href="#/ejecucion/${c.origen_ejecucion_id}">Ver registro de origen</a>` : ''}
+    ${c.cierre_observaciones ? `<p><b>Cierre:</b> ${esc(c.cierre_observaciones)}</p>` : ''}
+    <div class="galeria">${evid.map(v => urls[v.ruta] ? `<a href="${urls[v.ruta]}" target="_blank" rel="noopener"><img src="${urls[v.ruta]}" alt=""></a>` : '').join('')}</div>
+    ${gestor && c.estado !== 'Cerrado' ? `
+      <h2>Gestión</h2>
+      <label class="lbl">Prioridad</label>
+      <div class="seg">${['Alta', 'Media', 'Baja'].map(v => `<button type="button" data-act="corr-campo" data-campo="prioridad" data-val="${v}" class="${c.prioridad === v ? 'on' : ''}">${v}</button>`).join('')}</div>
+      <label class="lbl">Responsable<select data-act="corr-resp"><option value="">— Sin responsable —</option>
+        ${gente.map(p => `<option value="${p.id}" ${p.id === c.responsable_id ? 'selected' : ''}>${esc(p.nombre)} ${esc(p.apellido)}</option>`).join('')}</select></label>
+      ${c.estado === 'Abierto' ? '<button class="btn" data-act="corr-campo" data-campo="estado" data-val="En proceso">Pasar a "En proceso"</button>' : ''}` : ''}
+    ${puedeCerrar ? `
+      <h2>Cerrar correctivo</h2>
+      <label class="lbl">Trabajo realizado<textarea data-campo="observaciones" rows="3" placeholder="Qué se hizo, repuestos usados…">${esc(S.borrador.observaciones)}</textarea></label>
+      <div class="fotos">${ths}<label class="add">📷<span>Foto de cierre</span><input type="file" accept="image/*" capture="environment" data-act="foto" hidden></label></div>
+      <button class="btn primary big" data-act="cerrar-corr" data-id="${c.id}">Cerrar correctivo</button>` : ''}
+  `, { atras: '#/correctivos' });
+}
+
+async function actualizarCorrectivo(id, cambios) {
+  if (!online()) return toast('Necesita conexión', 'error');
+  const { error } = await sb.from('correctivos').update(cambios).eq('id', id);
+  if (error) return toast(error.message, 'error');
+  Object.assign(S.correctivos.find(x => x.id === id), cambios);
+  await guardarCache(); toast('Correctivo actualizado', 'ok'); render();
+}
+
+async function cerrarCorrectivo(id) {
+  if (!online()) return toast('Necesita conexión para cerrar el correctivo', 'error');
+  const B = S.borrador;
+  if (!B.fotos.length) return toast('Agregue al menos una foto de cierre', 'error');
+  if (!B.observaciones.trim()) return toast('Describa el trabajo realizado', 'error');
+  const anio = new Date().getUTCFullYear();
+  for (const fid of B.fotos) {
+    const f = await fotos.get(fid);
+    const ruta = `correctivos/${anio}/${id}/${fid}.jpg`;
+    const { error } = await sb.storage.from(BUCKET).upload(ruta, f.blob, { contentType: 'image/jpeg' });
+    if (error && !/exists|Duplicate/i.test(error.message)) return toast(error.message, 'error');
+    const { error: e2 } = await sb.from('evidencias').upsert({ id: fid, correctivo_id: id, ruta, tipo: 'foto', tomada_en: f.tomada_en,
+      lat: f.gps?.lat ?? null, lon: f.gps?.lon ?? null, subida_por: S.yo.id }, { onConflict: 'id', ignoreDuplicates: true });
+    if (e2) return toast(e2.message, 'error');
+  }
+  const { error } = await sb.rpc('cerrar_correctivo', { p_id: id, p_obs: B.observaciones });
+  if (error) return toast(error.message, 'error');
+  for (const fid of B.fotos) await fotos.del(fid);
+  Object.assign(S.correctivos.find(x => x.id === id), { estado: 'Cerrado', cierre_observaciones: B.observaciones, cerrado_en: new Date().toISOString() });
+  S.borrador = null; await guardarCache();
+  toast('Correctivo cerrado', 'ok'); irA('#/correctivos');
+}
+
+document.addEventListener('click', async ev => {
+  const a = ev.target.closest('[data-act]');
+  if (!a) return;
+  const act = a.dataset.act;
+  if (act === 'sel-aprob') { a.checked ? S.selAprob.add(a.dataset.id) : S.selAprob.delete(a.dataset.id); a.closest('.card').classList.toggle('sel', a.checked);
+    const b = document.querySelector('[data-act=aprobar-sel]'); b.textContent = `Aprobar (${S.selAprob.size})`; b.disabled = !S.selAprob.size; return; }
+  if (act === 'sel-todas') { if (S.selAprob.size === S._aprob.length) S.selAprob.clear(); else S._aprob.forEach(e => S.selAprob.add(e.id)); return render(); }
+  if (act === 'aprobar-sel' || act === 'aprobar-una') {
+    const ids = act === 'aprobar-una' ? [a.dataset.id] : [...S.selAprob];
+    a.disabled = true;
+    const { data, error } = await sb.rpc('aprobar', { p_ids: ids });
+    if (error) { a.disabled = false; return toast(error.message, 'error'); }
+    toast(`${data} registro${data === 1 ? '' : 's'} aprobado${data === 1 ? '' : 's'}`, 'ok');
+    S.selAprob.clear();
+    return irA('#/aprobar');
+  }
+  if (act === 'rechazar') {
+    const motivo = document.getElementById('motivo').value.trim();
+    if (!motivo) return toast('Escriba el motivo del rechazo', 'error');
+    const { error } = await sb.rpc('rechazar', { p_id: a.dataset.id, p_motivo: motivo });
+    if (error) return toast(error.message, 'error');
+    toast('Registro devuelto al técnico', 'ok'); return irA('#/aprobar');
+  }
+  if (act === 'asig-sel') { a.checked ? S._asig.sel.add(a.dataset.id) : S._asig.sel.delete(a.dataset.id); return; }
+  if (act === 'asig-todos' || act === 'asig-ninguno') {
+    const g = gruposPlan().find(x => x.key === S._asig.key);
+    S._asig.sel = new Set(act === 'asig-todos' ? g.filas.map(f => f.id) : []); return render();
+  }
+  if (act === 'asignar' || act === 'reprogramar' || act === 'no-ejecutada') {
+    const g = gruposPlan().find(x => x.key === a.dataset.key);
+    const ids = g.filas[0].equipo_id ? [...S._asig.sel] : g.filas.map(f => f.id);
+    const dia = document.getElementById('a-dia').value || null, hor = document.getElementById('a-horario').value || null;
+    const nota = document.getElementById('a-nota').value.trim() || null;
+    if (act === 'asignar') {
+      const per = document.getElementById('a-persona').value;
+      if (!per) return toast('Elija a quién asignar', 'error');
+      return actualizarProg(ids, { asignado_a: per, fecha_programada: dia, horario: hor }, 'Tarea asignada');
+    }
+    if (!nota) return toast('Escriba la nota con el motivo', 'error');
+    if (act === 'reprogramar') {
+      if (!dia) return toast('Elija el nuevo día', 'error');
+      return actualizarProg(ids, { estado: 'Reprogramada', fecha_programada: dia, horario: hor, nota }, 'Tarea reprogramada');
+    }
+    if (!confirm('¿Marcar como No ejecutada? Contará como incumplimiento.')) return;
+    return actualizarProg(ids, { estado: 'No ejecutada', nota }, 'Marcada como No ejecutada');
+  }
+  if (act === 'filtro-corr') { S.filtroCorr = a.dataset.val; return render(); }
+  if (act === 'corr-campo') return actualizarCorrectivo(location.hash.split('/')[2], { [a.dataset.campo]: a.dataset.val });
+  if (act === 'cerrar-corr') { a.disabled = true; await cerrarCorrectivo(a.dataset.id); a.disabled = false; }
+});
+document.addEventListener('change', ev => {
+  if (ev.target.dataset.act === 'corr-resp') actualizarCorrectivo(location.hash.split('/')[2], { responsable_id: ev.target.value || null });
+});
 
 // ------------------------------------------------------------------ eventos
 async function agregarFoto(file, tipo) {
@@ -494,7 +815,7 @@ document.addEventListener('click', async ev => {
   const a = ev.target.closest('[data-act], .seg button');
   if (!a) return;
   const seg = a.closest('.seg');
-  if (seg && a.tagName === 'BUTTON' && S.borrador) {
+  if (seg && a.tagName === 'BUTTON' && !a.dataset.act && S.borrador) {
     ev.preventDefault();
     const campo = seg.dataset.campo, item = seg.dataset.item;
     let val = a.dataset.val;
@@ -570,6 +891,12 @@ function render() {
   if (ruta === 'corregir') return vistaCorregir(arg);
   if (ruta === 'avisos') return vistaAvisos();
   if (ruta === 'mas') return vistaMas();
+  if (ruta === 'aprobar') return vistaAprobar();
+  if (ruta === 'ejecucion') return vistaEjecucion(arg);
+  if (ruta === 'planificar') return vistaPlanificar();
+  if (ruta === 'asignar') return vistaAsignar(decodeURIComponent(arg));
+  if (ruta === 'correctivos') return vistaCorrectivos();
+  if (ruta === 'correctivo') return vistaCorrectivo(arg);
   return vistaSemana();
 }
 window.addEventListener('hashchange', () => { window.scrollTo(0, 0); render(); });

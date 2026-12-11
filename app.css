@@ -114,3 +114,31 @@ textarea, input[type=text], input[type=number], input[type=email], input[type=pa
   border-radius: 10px; opacity: 0; transition: .25s; z-index: 20; max-width: 90vw; font-size: .92rem; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .toast.ok { background: var(--ok); } .toast.error { background: var(--bad); }
+
+/* ---------- Supervisión ---------- */
+.acciones { display: flex; gap: 8px; margin: 8px 0; flex-wrap: wrap; }
+.acciones .btn { flex: 1; margin: 0; }
+.card.aprob { display: flex; gap: 10px; align-items: flex-start; padding: 10px; }
+.card.aprob .chk input { width: 24px; height: 24px; margin-top: 4px; }
+.card.aprob .cuerpo { flex: 1; text-decoration: none; color: inherit; min-width: 0; }
+.card.aprob.sel { background: #eef2fd; }
+.mini { display: flex; gap: 6px; margin-top: 6px; }
+.mini img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; border: 1px solid var(--gris); }
+.galeria { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 8px 0; }
+.galeria img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; }
+.tabla { width: 100%; border-collapse: collapse; font-size: .85rem; margin: 6px 0 12px; }
+.tabla td { border-bottom: 1px solid var(--gris); padding: 6px 4px; vertical-align: top; }
+.tabla td:first-child { color: var(--suave); width: 2.2em; }
+.tabla td:last-child { text-align: right; white-space: nowrap; font-weight: 600; }
+.tabla tr.nc td { background: #fdecea; color: #a50e0e; }
+img.firma { max-width: 100%; border: 1px solid var(--gris); border-radius: 6px; background: #fff; }
+.btn.danger { background: #fff; color: #b3261e; border-color: #b3261e; }
+.seg.filtro { margin-bottom: 10px; }
+.seg.filtro button { font-size: .8rem; }
+.card.pr-Alta { border-left-color: #b3261e; }
+.card.pr-Media { border-left-color: var(--amarillo); }
+.card.pr-Baja { border-left-color: var(--gris); }
+.lista .item span { margin-left: auto; color: var(--suave); font-size: .8rem; }
+details.hechas summary { cursor: pointer; padding: 8px 0; color: var(--suave); }
+a.btn { text-align: center; text-decoration: none; color: inherit; box-sizing: border-box; } a.btn.primary { color: #fff; }
+.lbl select { display: block; width: 100%; margin-top: 6px; padding: 12px; font-size: 1rem; border: 1px solid var(--gris); border-radius: var(--radio); background: #fff; color: inherit; }
