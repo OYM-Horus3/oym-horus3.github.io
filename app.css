@@ -172,3 +172,15 @@ i.ok { background: #1e9e55; } i.med { background: var(--amarillo); } i.bad { bac
 .tabla.t2 td { text-align: left; white-space: normal; font-weight: 400; width: auto; color: inherit; }
 .tabla.t2 td:first-child { color: inherit; width: auto; }
 .tabla.t2 td.rojo { color: #b3261e; font-weight: 700; }
+
+/* ---------- Matriz raíz y departamento ---------- */
+.ruta { font-size: .74rem; color: #5b6575; margin: 3px 0 4px; line-height: 1.35; }
+.ruta b { color: var(--azul); }
+.ruta .sep { color: var(--amarillo); margin: 0 4px; font-weight: 700; }
+.dep { display: inline-block; font-size: .7rem; padding: 2px 8px; border-radius: 10px; background: #DCE6F1; color: #004080; font-weight: 700; }
+.miga { background: #f2f5fa; border-left: 4px solid var(--amarillo); padding: 8px 10px; border-radius: 6px; font-size: .8rem; margin: 4px 0 10px; color: #4a5568; }
+.miga div { padding: 2px 0; } .miga .ult { font-weight: 700; color: var(--azul); }
+.chips { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 8px; margin-bottom: 4px; }
+.chips button { flex: none; border: 1px solid var(--gris); background: #fff; border-radius: 16px; padding: 7px 12px; font-size: .78rem; color: var(--marino); }
+.chips button.on { background: var(--azul); color: #fff; border-color: var(--azul); }
+.hbar { grid-template-columns: minmax(7.5em, 11em) 1fr 3.2em; } .hbar .l { font-size: .82rem; line-height: 1.2; }

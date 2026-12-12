@@ -10,7 +10,7 @@ const $app = document.getElementById('app');
 const S = {
   user: null, yo: null,
   tareas: new Map(), checklists: new Map(), equipos: new Map(),
-  prog: [], rechazadas: [], avisos: [], personas: new Map(), correctivos: [], porAprobar: 0,
+  prog: [], rechazadas: [], avisos: [], matrices: new Map(), areas: new Map(), personas: new Map(), correctivos: [], porAprobar: 0,
   pendientes: 0, sincronizando: false, ultimaSync: null,
   semana: semanaISO(),
   borrador: null,          // registro en edición
@@ -24,6 +24,7 @@ async function guardarCache() {
     equipos: [...S.equipos.values()], prog: S.prog, rechazadas: S.rechazadas, avisos: S.avisos,
     semana: S.semana, ultimaSync: S.ultimaSync,
     personas: [...S.personas.values()], correctivos: S.correctivos, porAprobar: S.porAprobar,
+    matrices: [...S.matrices], areas: [...S.areas.values()],
   });
 }
 async function leerCache() {
@@ -36,6 +37,7 @@ async function leerCache() {
   S.ultimaSync = c.ultimaSync;
   S.personas = new Map((c.personas || []).map(x => [x.id, x]));
   S.correctivos = c.correctivos || []; S.porAprobar = c.porAprobar || 0;
+  S.matrices = new Map(c.matrices || []); S.areas = new Map((c.areas || []).map(x => [x.id, x]));
   return !!S.yo;
 }
 
@@ -48,8 +50,8 @@ async function descargar() {
   S.yo = yo;
   S.semana = semanaISO();
   const { anio, semana } = S.semana;
-  const [t, c, i, e, p, r, a, pe, co, pa] = await Promise.all([
-    sb.from('tareas_plan').select('id,codigo,seccion,actividad,frecuencia,veces_semana,area_id,responsable_texto,asignacion,tipo_equipo,checklist_id,acepta_captura,cubierta_por').eq('activo', true),
+  const [t, c, i, e, p, r, a, pe, co, pa, mx, ar] = await Promise.all([
+    sb.from('tareas_plan').select('id,codigo,seccion,actividad,frecuencia,veces_semana,area_id,responsable_texto,asignacion,tipo_equipo,checklist_id,acepta_captura,cubierta_por,ruta').eq('activo', true),
     sb.from('checklists').select('id,codigo,nombre,tipo_equipo,notas').eq('activo', true),
     sb.from('checklist_items').select('*').order('numero'),
     sb.from('equipos').select('id,codigo,tipo,ubicacion_id,grupo').eq('activo', true),
@@ -61,8 +63,12 @@ async function descargar() {
     sb.from('personas').select('id,codigo,nombre,apellido,puesto,rol,area_id,activo').eq('activo', true).order('nombre'),
     sb.from('correctivos').select('*').order('abierto_en', { ascending: false }).limit(300),
     sb.from('ejecuciones').select('id', { count: 'exact', head: true }).eq('estado_aprob', 'Pendiente').neq('persona_id', yo.id),
+    sb.from('matrices').select('codigo,nombre').order('orden'),
+    sb.from('areas').select('id,nombre,jefatura_id,supervisor_id'),
   ]);
-  for (const x of [t, c, i, e, p, r, a, pe, co, pa]) if (x.error) throw x.error;
+  for (const x of [t, c, i, e, p, r, a, pe, co, pa, mx, ar]) if (x.error) throw x.error;
+  S.matrices = new Map(mx.data.map(x => [x.codigo, x.nombre]));
+  S.areas = new Map(ar.data.map(x => [x.id, x]));
   S.personas = new Map(pe.data.map(x => [x.id, x]));
   S.correctivos = co.data;
   S.porAprobar = yo.rol === 'tecnico' ? 0 : (pa.count || 0);
@@ -257,6 +263,20 @@ function vistaLogin(msg = '') {
   };
 }
 
+// Matriz raíz y departamento de cada actividad
+const NOMBRE_CORTO = { '1': 'Campo fotovoltaico', '2': 'Centro de transformación CHINT', '0': 'Supervisión diaria' };
+const nombreMatriz = c => (c.length === 1 && NOMBRE_CORTO[c]) || S.matrices.get(c) || '';
+const depto = t => t.area_id ? (S.areas.get(t.area_id)?.nombre || t.area_id) : (t.responsable_texto || 'Por definir');
+function rutaLinea(t) {
+  const r = t.ruta || []; if (!r.length) return '';
+  return `<div class="ruta">${r.map((c, i) => i === r.length - 1 ? `<b>${esc(c)} ${esc(nombreMatriz(c))}</b>` : `${esc(c)} ${esc(nombreMatriz(c))}`).join('<span class="sep">›</span>')}</div>`;
+}
+function rutaBloque(t) {
+  const r = t.ruta || []; if (!r.length) return '';
+  return `<div class="miga">${r.map((c, i) => `<div style="padding-left:${i * 12}px" class="${i === r.length - 1 ? 'ult' : ''}">${esc(c)} · ${esc(S.matrices.get(c) || nombreMatriz(c))}</div>`).join('')}</div>`;
+}
+const etiquetaDepto = t => `<span class="dep">${esc(depto(t))}</span>`;
+
 function tarjeta(g) {
   const t = g.tarea;
   const hecho = g.hechas === g.total;
@@ -265,7 +285,8 @@ function tarjeta(g) {
   const est = hecho ? '<span class="tag ok">Ejecutada</span>' : g.atrasada ? '<span class="tag late">Atrasada</span>'
     : g.mia ? '<span class="tag mine">Asignada a mí</span>' : t.asignacion === 'libre' ? '<span class="tag free">Libre</span>' : '<span class="tag">Sin asignar</span>';
   return `<a class="card ${hecho ? 'done' : ''}" href="${href}">
-    <div class="row1"><b>${esc(t.codigo)}</b>${est}${prog}</div>
+    <div class="row1"><b>${esc(t.codigo)}</b>${etiquetaDepto(t)}${est}${prog}</div>
+    ${rutaLinea(t)}
     <div class="act">${esc(t.actividad)}</div>
     <div class="meta">${esc(t.frecuencia)}${g.semana !== S.semana.semana ? ` · de S${g.semana}` : ''}</div></a>`;
 }
@@ -290,7 +311,9 @@ function vistaVisita(key) {
     .filter(x => !filtro || (x.e?.codigo || '').toLowerCase().includes(filtro.toLowerCase()))
     .sort((a, b) => (a.p.estado === 'Ejecutada') - (b.p.estado === 'Ejecutada') || (a.e?.codigo || '').localeCompare(b.e?.codigo || '', 'es', { numeric: true }));
   marco(g.tarea.codigo, `
+    ${rutaBloque(g.tarea)}
     <p class="act">${esc(g.tarea.actividad)}</p>
+    <p class="meta">Departamento: ${etiquetaDepto(g.tarea)}</p>
     <div class="barra"><div style="width:${Math.round(100 * g.hechas / g.total)}%"></div></div>
     <p class="meta">${g.hechas} de ${g.total} equipos · ${esc((g.filas[0].frecuencias || []).join(', '))}</p>
     <input class="buscar" type="search" placeholder="Buscar equipo (ej. 1.05, TR1-020)" value="${esc(filtro)}" data-act="filtro-visita">
@@ -351,8 +374,12 @@ async function vistaTarea(id) {
     return f ? `<div class="th"><img src="${URL.createObjectURL(f.blob)}" alt=""><button type="button" data-act="quitar-foto" data-id="${fid}">✕</button></div>` : '';
   }))).join('');
   const puedeTomar = !p.asignado_a && t.asignacion === 'libre' && !hecho;
+  const respArea = t.area_id && S.areas.get(t.area_id);
+  const jefeArea = respArea ? (respArea.supervisor_id || respArea.jefatura_id) : null;
   marco(t.codigo + (e ? ' · ' + e.codigo : ''), `
+    ${rutaBloque(t)}
     <p class="act">${esc(t.actividad)}</p>
+    <p class="meta">Departamento: ${etiquetaDepto(t)}${jefeArea && S.personas.get(jefeArea) ? ` · Responsable del área: ${esc(nombre(jefeArea))}` : ''}</p>
     <p class="meta">${esc(t.frecuencia)}${p.veces_semana > 1 ? '' : ''}${t.veces_semana > 1 ? ` · registro ${p.repeticion} de ${t.veces_semana}` : ''}${p.asignado_a === S.yo.id ? ' · asignada a usted' : ''}</p>
     ${hecho ? `<div class="aviso ok">Esta tarea ya está registrada${p._local ? ' (pendiente de sincronizar)' : ''}.</div>` : `
     ${puedeTomar ? `<button class="btn" data-act="tomar" data-id="${p.id}">Tomar esta tarea</button>` : ''}
@@ -603,19 +630,24 @@ function gruposPlan() {
   return [...g.values()].map(x => ({ ...x, sinAsignar: x.filas.filter(f => !f.asignado_a).length }))
     .sort((a, b) => (b.sinAsignar > 0) - (a.sinAsignar > 0) || a.tarea.codigo.localeCompare(b.tarea.codigo, 'es', { numeric: true }));
 }
+S.filtroMatriz = '';
 function vistaPlanificar() {
-  const gs = gruposPlan();
+  const todos = gruposPlan();
+  const raices = [...new Set(todos.map(g => (g.tarea.ruta || [])[0]).filter(Boolean))].sort();
+  const gs = S.filtroMatriz ? todos.filter(g => (g.tarea.ruta || [])[0] === S.filtroMatriz) : todos;
+  const chips = raices.length > 1 ? `<div class="chips"><button type="button" data-act="filtro-matriz" data-val="" class="${!S.filtroMatriz ? 'on' : ''}">Todas</button>${raices.map(r => `<button type="button" data-act="filtro-matriz" data-val="${esc(r)}" class="${S.filtroMatriz === r ? 'on' : ''}">${esc(r)} ${esc(nombreMatriz(r))}</button>`).join('')}</div>` : '';
   const sin = gs.filter(g => g.sinAsignar && g.tarea.asignacion === 'asignada');
   const resto = gs.filter(g => !(g.sinAsignar && g.tarea.asignacion === 'asignada'));
   const fila = g => {
     const asig = [...new Set(g.filas.map(f => f.asignado_a).filter(Boolean))].map(nombre);
     return `<a class="card" href="#/asignar/${encodeURIComponent(g.key)}">
-      <div class="row1"><b>${esc(g.tarea.codigo)}</b>${g.filas.length > 1 ? `<span class="cnt">${g.filas.length - g.sinAsignar}/${g.filas.length} asignadas</span>` : ''}
+      <div class="row1"><b>${esc(g.tarea.codigo)}</b>${etiquetaDepto(g.tarea)}${g.filas.length > 1 ? `<span class="cnt">${g.filas.length - g.sinAsignar}/${g.filas.length} asignadas</span>` : ''}
         ${g.filas.some(f => f.estado === 'Atrasada') ? '<span class="tag late">Atrasada</span>' : ''}${g.filas.some(f => f.estado === 'Reprogramada') ? '<span class="tag">Reprogramada</span>' : ''}</div>
+      ${rutaLinea(g.tarea)}
       <div class="act">${esc(g.tarea.actividad)}</div>
       <div class="meta">${esc(g.tarea.frecuencia)} · ${esc(g.tarea.area_id || g.tarea.responsable_texto || '')}${asig.length ? ' · ' + esc(asig.join(', ')) : g.tarea.asignacion === 'libre' ? ' · libre para el área' : ''}</div></a>`;
   };
-  marco('Planificar semana', `
+  marco('Planificar semana', `${chips}
     ${sin.length ? `<h2>Por asignar (${sin.length})</h2>${sin.map(fila).join('')}` : '<p class="aviso ok">Todas las tareas que requieren asignación ya tienen responsable.</p>'}
     ${resto.length ? `<details class="hechas"><summary>Otras tareas pendientes (${resto.length})</summary>${resto.map(fila).join('')}</details>` : ''}`);
 }
@@ -632,7 +664,9 @@ function vistaAsignar(key) {
   const porEq = !!g.filas[0].equipo_id;
   S._asig = S._asig?.key === key ? S._asig : { key, sel: new Set(g.filas.filter(f => !f.asignado_a).map(f => f.id)) };
   marco(g.tarea.codigo, `
+    ${rutaBloque(g.tarea)}
     <p class="act">${esc(g.tarea.actividad)}</p>
+    <p class="meta">Departamento: ${etiquetaDepto(g.tarea)}</p>
     <p class="meta">${esc(g.tarea.frecuencia)} · ${g.filas.length} registro${g.filas.length > 1 ? 's' : ''} pendiente${g.filas.length > 1 ? 's' : ''}</p>
     <label class="lbl">Asignar a<select id="a-persona"><option value="">— Elegir persona —</option>
       ${gente.map(p => `<option value="${p.id}">${esc(p.nombre)} ${esc(p.apellido)} · ${esc(p.puesto)}</option>`).join('')}</select></label>
@@ -801,6 +835,7 @@ document.addEventListener('click', async ev => {
     return actualizarProg(ids, { estado: 'No ejecutada', nota }, 'Marcada como No ejecutada');
   }
   if (act === 'filtro-corr') { S.filtroCorr = a.dataset.val; return render(); }
+  if (act === 'filtro-matriz') { S.filtroMatriz = a.dataset.val; return render(); }
   if (act === 'corr-campo') return actualizarCorrectivo(location.hash.split('/')[2], { [a.dataset.campo]: a.dataset.val });
   if (act === 'cerrar-corr') { a.disabled = true; await cerrarCorrectivo(a.dataset.id); a.disabled = false; }
 });
@@ -946,6 +981,8 @@ async function vistaTablero() {
     <h2>Cumplimiento por área</h2>
     ${T.por_area.map(a => barra(a.nombre, a.pct, `<small>${a.tareas} tareas</small>`)).join('') || '<p class="meta">Sin datos</p>'}
 
+    ${(T.por_matriz || []).length ? `<h2>Cumplimiento por matriz</h2>${T.por_matriz.map(m => barra(`${m.raiz} ${nombreMatriz(m.raiz) || m.nombre}`, m.pct, `<small>${m.tareas} tareas</small>`)).join('')}` : ''}
+
     <h2>Cumplimiento por técnico</h2>
     ${T.por_tecnico.length ? `<div class="scroll"><table class="tabla t2"><tr><th>Persona</th><th>Ejec.</th><th>Aprob.</th><th>Rech.</th><th>No OK</th><th>Asig. pend.</th><th>Reprog.</th></tr>
       ${T.por_tecnico.map(p => `<tr><td>${esc(p.persona)}<br><small>${esc(p.puesto || '')}</small></td><td>${p.ejecutadas}</td><td>${p.aprobadas}</td><td class="${p.rechazadas ? 'rojo' : ''}">${p.rechazadas}</td><td>${p.no_ok}</td><td class="${p.pendientes_asignadas ? 'rojo' : ''}">${p.pendientes_asignadas}</td><td>${p.reprogramadas}</td></tr>`).join('')}</table></div>` : '<p class="meta">Sin registros en el periodo</p>'}
@@ -1016,6 +1053,7 @@ async function tableroExcel() {
   ws.getCell(`B${ws.rowCount - 6}`).numFmt = '0.0%';
   if (T.por_semana.length) { seccion('Cumplimiento por semana'); tabla(['Semana ISO', 'Semana contrato', 'Cumplimiento'], T.por_semana.map(s => [`S${s.semana}`, `S${String(s.contrato).padStart(2, '0')}`, s.pct / 100]), [3]); }
   seccion('2. Cumplimiento por área'); tabla(['Área', 'Tareas', 'Cumplimiento'], T.por_area.map(a => [a.nombre, a.tareas, a.pct / 100]), [3]);
+  if (T.por_matriz) { seccion('Cumplimiento por matriz'); tabla(['Matriz', 'Tareas', 'Cumplimiento'], T.por_matriz.map(m => [`${m.raiz} ${m.nombre}`, m.tareas, m.pct / 100]), [3]); }
   seccion('3. Cumplimiento por técnico');
   tabla(['Persona', 'Puesto', 'Ejecutadas', 'Aprobadas', 'Rechazadas', 'No OK', 'Asignadas', 'Asignadas pendientes', 'Reprogramadas'],
     T.por_tecnico.map(p => [p.persona, p.puesto, p.ejecutadas, p.aprobadas, p.rechazadas, p.no_ok, p.asignadas, p.pendientes_asignadas, p.reprogramadas]));
@@ -1112,7 +1150,7 @@ async function informeExcel() {
     const bloque = f.horario || (f.frecuencia === 'Diario' ? 'Rutina diaria' : '');
     const r = ws.getRow(7 + i);
     r.values = [DIAS_L[fe.getUTCDay()], new Date(Date.UTC(fe.getUTCFullYear(), fe.getUTCMonth(), fe.getUTCDate())), f.horario || '', bloque, f.codigo,
-      f.seccion || f.area_nombre, f.actividad, f.frecuencia, f.alcance || '', f.responsable || f.area_nombre, f.estado,
+      f.area_nombre, f.actividad, f.frecuencia, f.alcance || '', f.responsable || '', f.estado,
       f.fecha_realizada ? new Date(f.fecha_realizada + 'T00:00:00Z') : null, f.resultado || '', f.observaciones || '', f.firma || ''];
     r.eachCell({ includeEmpty: true }, (c, n) => {
       if (n > 15) return;
@@ -1173,8 +1211,8 @@ async function informePDF() {
   doc.autoTable({
     startY: 23, margin: { top: 16, left: 8, right: 8, bottom: 12 }, theme: 'grid',
     head: [['Día / Fecha', 'Item', 'Área / Sistema', 'Actividad', 'Frecuencia', 'Alcance', 'Responsable', 'Estado', 'F. realizada', 'Resultado', 'Observaciones', 'Firma']],
-    body: F.map(f => [`${DIAS_L[fD(f.fecha).getUTCDay()]}\n${dmy(f.fecha)}`, f.codigo, f.seccion || f.area_nombre, f.actividad, f.frecuencia, f.alcance || '',
-      f.responsable || f.area_nombre, f.estado, f.fecha_realizada ? dmy(f.fecha_realizada) : '', f.resultado || '', f.observaciones || '', f.firma || '']),
+    body: F.map(f => [`${DIAS_L[fD(f.fecha).getUTCDay()]}\n${dmy(f.fecha)}`, f.codigo, f.area_nombre, f.actividad, f.frecuencia, f.alcance || '',
+      f.responsable || '', f.estado, f.fecha_realizada ? dmy(f.fecha_realizada) : '', f.resultado || '', f.observaciones || '', f.firma || '']),
     styles: { fontSize: 6.5, cellPadding: 1.2, overflow: 'linebreak', valign: 'top', lineColor: [191, 191, 191], lineWidth: .1 },
     headStyles: { fillColor: [31, 58, 95], textColor: 255, fontStyle: 'bold', halign: 'center', fontSize: 6.5 },
     columnStyles: { 0: { cellWidth: 17 }, 1: { cellWidth: 12, fontStyle: 'bold' }, 2: { cellWidth: 24 }, 3: { cellWidth: 56 }, 4: { cellWidth: 15 }, 5: { cellWidth: 18 },
