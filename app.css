@@ -184,3 +184,24 @@ i.ok { background: #1e9e55; } i.med { background: var(--amarillo); } i.bad { bac
 .chips button { flex: none; border: 1px solid var(--gris); background: #fff; border-radius: 16px; padding: 7px 12px; font-size: .78rem; color: var(--marino); }
 .chips button.on { background: var(--azul); color: #fff; border-color: var(--azul); }
 .hbar { grid-template-columns: minmax(7.5em, 11em) 1fr 3.2em; } .hbar .l { font-size: .82rem; line-height: 1.2; }
+
+/* ---------- Semanas, registro tardío y ejecutadas ---------- */
+.semanabar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 6px; }
+.semanabar > div { text-align: center; flex: 1; }
+.semanabar b { display: block; color: var(--marino); font-size: .9rem; }
+.semanabar small { font-size: .7rem; padding: 1px 8px; border-radius: 8px; }
+.semanabar small.act { background: #DCE6F1; color: #004080; } .semanabar small.pas { background: #fdecea; color: #a50e0e; } .semanabar small.fut { background: #e7f5ec; color: #1e6b3a; }
+.semanabar .ic { width: 44px; height: 40px; font-size: 1.5rem; border: 1px solid var(--gris); border-radius: 10px; background: #fff; color: var(--azul); }
+.semanabar .ic:disabled { opacity: .35; }
+a.hoy { display: block; text-align: center; font-size: .8rem; margin-bottom: 8px; }
+.oculto { display: none !important; }
+#td-otro, .sel, .filtros input, .filtros select, .lbl input[type=date], .lbl input[type=time] { display: block; width: 100%; box-sizing: border-box; padding: 11px; font-size: 1rem; border: 1px solid var(--gris); border-radius: var(--radio); background: #fff; margin: 6px 0 10px; }
+.btn.mini { display: inline-block; width: auto; margin: 0 0 0 8px; padding: 6px 12px; font-size: .8rem; }
+.galeria.sel label { position: relative; display: block; border: 3px solid transparent; border-radius: 8px; }
+.galeria.sel label.on { border-color: var(--amarillo); }
+.galeria.sel input { position: absolute; top: 6px; left: 6px; width: 20px; height: 20px; }
+.filtros { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; margin-bottom: 6px; }
+.filtros label { font-size: .75rem; color: var(--suave); }
+.filtros select, .filtros input { margin: 2px 0 6px; padding: 8px; font-size: .85rem; }
+.filtros input[type=search] { grid-column: 1 / -1; }
+.lista .item .tag { margin-left: auto; }
