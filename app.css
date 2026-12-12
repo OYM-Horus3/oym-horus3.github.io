@@ -212,3 +212,9 @@ a.hoy { display: block; text-align: center; font-size: .8rem; margin-bottom: 8px
 details.bloque { border: 1px solid var(--gris); border-radius: var(--radio); padding: 10px 12px; margin: 12px 0; background: #fff; }
 details.bloque summary { cursor: pointer; font-weight: 700; color: var(--azul); }
 .chips.area button.on { background: var(--marino); border-color: var(--marino); }
+
+/* ---------- 0.11: administración ---------- */
+.card.baja { opacity: .55; }
+.chkline { display: flex; gap: 10px; align-items: center; margin: 10px 0 14px; font-size: .9rem; }
+.chkline input { width: 22px; height: 22px; }
+.lbl input.sel, .lbl select.sel { margin-top: 4px; }

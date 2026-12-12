@@ -525,6 +525,7 @@ function vistaMas() {
     ${{ granted: '<p class="aviso ok">🔔 Notificaciones activadas en este celular</p>', denied: '<p class="aviso late">Notificaciones bloqueadas. Actívelas en Ajustes del teléfono → Aplicaciones → O&M Horus III (o Chrome) → Notificaciones.</p>', no: '' }[pushEstado()] ?? '<button class="btn primary" data-act="activar-push">Activar notificaciones</button>'}
     ${esGestor() ? '<a class="btn primary" href="#/informe">📄 Informe semanal para garantías</a>' : ''}
     <a class="btn" href="#/ejecutadas">✅ Actividades ejecutadas</a>
+    ${S.yo.es_admin ? '<h2>Administración</h2><a class="btn" href="#/usuarios">👥 Usuarios y contraseñas</a><a class="btn" href="#/tareas-area">🗂 Áreas de las tareas</a>' : ''}
     ${esJefatura() ? '<a class="btn" href="#/semana">📋 Mi semana (mis tareas)</a>' : esGestor() ? '<a class="btn" href="#/tablero">📊 Tablero de indicadores</a>' : ''}
     <a class="btn" href="#/pendientes">Sincronización${S.pendientes ? ` (${S.pendientes} pendientes)` : ''}</a>
     <a class="btn" href="#/rechazados">Mis registros rechazados${S.rechazadas.length ? ` (${S.rechazadas.length})` : ''}</a>
@@ -1298,6 +1299,151 @@ document.addEventListener('click', async ev => {
   a.disabled = false; a.textContent = txt;
 });
 
+// ------------------------------------------------------------------ CONTRASEÑA PROPIA Y ADMINISTRACIÓN (0.11)
+function vistaCrearContrasena() {
+  $app.innerHTML = `<div class="login"><img src="icons/logo-horus.png" alt="Horus energy" class="logo-big">
+    <h1>Cree su contraseña</h1>
+    <p class="sub">Hola ${esc(S.yo.nombre)}. Por seguridad, cambie la contraseña inicial por una propia antes de continuar.</p>
+    <form id="fpass">
+      <label>Nueva contraseña<input type="password" name="p1" minlength="8" required autocomplete="new-password"></label>
+      <label>Repita la contraseña<input type="password" name="p2" minlength="8" required autocomplete="new-password"></label>
+      <p class="sub">Mínimo 8 caracteres, con letras y números.</p>
+      <button class="btn primary big" type="submit">Guardar y entrar</button>
+    </form>
+    <button class="btn" data-act="salir">Cerrar sesión</button></div>`;
+  document.getElementById('fpass').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const f = ev.target, p1 = f.p1.value, p2 = f.p2.value;
+    if (p1 !== p2) return toast('Las contraseñas no coinciden', 'error');
+    if (p1.length < 8 || !/[A-Za-z]/.test(p1) || !/\d/.test(p1)) return toast('Use al menos 8 caracteres con letras y números', 'error');
+    f.querySelector('button').disabled = true;
+    const { error } = await sb.auth.updateUser({ password: p1 });
+    if (error) { f.querySelector('button').disabled = false; return toast(/same|different/i.test(error.message) ? 'Debe ser distinta a la contraseña inicial' : error.message, 'error'); }
+    await sb.rpc('contrasena_cambiada');
+    S.yo.debe_cambiar = false; await guardarCache();
+    toast('Contraseña guardada', 'ok'); render();
+  });
+}
+
+const ROLES = { tecnico: 'Técnico', supervisor: 'Supervisor', jefatura: 'Jefatura' };
+S.admUsuarios = null; S.admFiltro = '';
+async function cargarUsuarios() {
+  const { data, error } = await sb.rpc('admin_usuarios');
+  if (error) throw error;
+  S.admUsuarios = data; return data;
+}
+async function vistaUsuarios() {
+  if (!S.yo.es_admin) return irA('#/mas');
+  if (!online()) return necesitaRed('Usuarios');
+  marco('Usuarios', '<div class="cargando">Cargando usuarios…</div>', { atras: '#/mas' });
+  let L; try { L = await cargarUsuarios(); } catch (e) { return marco('Usuarios', `<p class="err">${esc(e.message)}</p>`, { atras: '#/mas' }); }
+  const q = S.admFiltro.toLowerCase();
+  const vis = L.filter(u => !q || `${u.nombre} ${u.apellido} ${u.puesto} ${u.correo} ${u.area_id}`.toLowerCase().includes(q));
+  const fila = u => `<a class="card ${u.activo ? '' : 'baja'}" href="#/usuario/${u.id}">
+      <div class="row1"><b>${esc(u.nombre)} ${esc(u.apellido)}</b><span class="dep">${esc(S.areas.get(u.area_id)?.nombre || u.area_id)}</span>
+        ${u.es_admin ? '<span class="tag">Admin</span>' : ''}${!u.activo ? '<span class="tag late">De baja</span>' : !u.tiene_cuenta ? '<span class="tag late">Sin cuenta</span>' : u.debe_cambiar ? '<span class="tag">Contraseña inicial</span>' : ''}</div>
+      <div class="meta">${esc(u.puesto)} · ${ROLES[u.rol] || u.rol} · ${esc(u.correo || 'sin correo')}</div>
+      <div class="meta">${u.ultimo_acceso ? 'Último acceso ' + fechaHora(u.ultimo_acceso) : 'Nunca ha entrado'}</div></a>`;
+  marco('Usuarios', `
+    <a class="btn primary" href="#/usuario/nuevo">➕ Nuevo usuario</a>
+    <input type="search" id="adm-buscar" class="sel" placeholder="Buscar nombre, puesto, correo o área" value="${esc(S.admFiltro)}">
+    <p class="meta">${L.filter(u => u.activo).length} activos · ${L.filter(u => u.activo && u.tiene_cuenta).length} con cuenta · ${L.filter(u => !u.activo).length} de baja</p>
+    ${vis.map(fila).join('') || '<p class="vacio">Sin resultados</p>'}`, { atras: '#/mas' });
+}
+function vistaUsuario(id) {
+  if (!S.yo.es_admin) return irA('#/mas');
+  const nuevo = id === 'nuevo';
+  const u = nuevo ? { nombre: '', apellido: '', puesto: '', rol: 'tecnico', area_id: 'MANTO', es_admin: false, activo: true, correo: '', tiene_cuenta: false }
+    : (S.admUsuarios || []).find(x => x.id === id);
+  if (!u) return irA('#/usuarios');
+  const yoMismo = u.id === S.yo.id;
+  const opsArea = [...S.areas.values()].map(a => `<option value="${a.id}" ${u.area_id === a.id ? 'selected' : ''}>${esc(a.nombre)}</option>`).join('');
+  marco(nuevo ? 'Nuevo usuario' : `${u.nombre} ${u.apellido}`, `
+    <form id="fusr">
+      <label class="lbl">Nombre<input name="nombre" class="sel" required value="${esc(u.nombre)}"></label>
+      <label class="lbl">Apellido<input name="apellido" class="sel" required value="${esc(u.apellido)}"></label>
+      <label class="lbl">Puesto<input name="puesto" class="sel" required value="${esc(u.puesto)}" placeholder="Ej.: Técnico 1, Supervisor Manto"></label>
+      <label class="lbl">Permiso en la app<select name="rol" class="sel">${Object.entries(ROLES).map(([k, v]) => `<option value="${k}" ${u.rol === k ? 'selected' : ''}>${v}${k === 'tecnico' ? ' (registra tareas)' : k === 'supervisor' ? ' (aprueba y planifica su área)' : ' (ve todo, aprueba y planifica)'}</option>`).join('')}</select></label>
+      <label class="lbl">Área<select name="area" class="sel">${opsArea}</select></label>
+      <label class="lbl">Correo de acceso<input name="correo" type="email" class="sel" ${nuevo || u.tiene_cuenta ? 'required' : ''} value="${esc(u.correo || '')}" placeholder="usuario@grupoonyx.com.gt"></label>
+      <label class="chkline"><input type="checkbox" name="admin" ${u.es_admin ? 'checked' : ''} ${yoMismo ? 'disabled' : ''}> Administrador (usuarios, contraseñas y áreas de tareas)</label>
+      <button class="btn primary big" type="submit">${nuevo ? 'Crear usuario' : 'Guardar cambios'}</button>
+    </form>
+    ${nuevo ? '<p class="meta">Se crea con la contraseña inicial; al entrar por primera vez la app le pide crear la suya.</p>' : `
+      <h2>Acceso</h2>
+      ${!u.tiene_cuenta ? `<p class="meta">Esta persona aún no tiene cuenta para entrar.</p><button class="btn" data-act="adm-cuenta" data-id="${u.id}">Crear cuenta con el correo indicado</button>` : `
+        <p class="meta">${u.debe_cambiar ? 'Tiene la contraseña inicial (aún no crea la suya).' : 'Ya creó su contraseña.'} ${u.ultimo_acceso ? 'Último acceso ' + fechaHora(u.ultimo_acceso) + '.' : 'Nunca ha entrado.'}</p>
+        <button class="btn" data-act="adm-reiniciar" data-id="${u.id}">🔑 Reiniciar contraseña a la inicial</button>`}
+      ${yoMismo ? '' : u.activo ? `<button class="btn danger" data-act="adm-baja" data-id="${u.id}">Dar de baja</button>
+        <p class="meta">De baja no puede entrar; sus registros se conservan y se le quitan las tareas pendientes asignadas.</p>`
+        : `<button class="btn" data-act="adm-alta" data-id="${u.id}">Reactivar usuario</button>`}`}`, { atras: '#/usuarios' });
+  document.getElementById('fusr').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const f = ev.target, b = f.querySelector('button[type=submit]');
+    const datos = { p_nombre: f.nombre.value.trim(), p_apellido: f.apellido.value.trim(), p_puesto: f.puesto.value.trim(), p_rol: f.rol.value,
+      p_area: f.area.value, p_correo: f.correo.value.trim(), p_admin: yoMismo ? true : f.admin.checked };
+    b.disabled = true;
+    const { error } = nuevo ? await sb.rpc('admin_crear_usuario', datos) : await sb.rpc('admin_actualizar_usuario', { p_id: u.id, ...datos });
+    b.disabled = false;
+    if (error) return toast(error.message, 'error');
+    toast(nuevo ? 'Usuario creado' : 'Cambios guardados', 'ok');
+    await descargar().catch(() => {}); irA('#/usuarios');
+  });
+}
+
+S.admTareaFiltro = 'sin';
+async function vistaTareasArea() {
+  if (!S.yo.es_admin) return irA('#/mas');
+  const F = S.admTareaFiltro;
+  const ts = [...S.tareas.values()].filter(t => !t.codigo.startsWith('CHK') && (F === 'todas' || (F === 'sin' ? !t.area_id : t.area_id === F)))
+    .sort((a, b) => a.codigo.localeCompare(b.codigo, 'es', { numeric: true }));
+  const sinArea = [...S.tareas.values()].filter(t => !t.area_id && !t.codigo.startsWith('CHK')).length;
+  const opts = sel => `<option value="">— Sin área —</option>` + [...S.areas.values()].map(a => `<option value="${a.id}" ${sel === a.id ? 'selected' : ''}>${esc(a.nombre)}</option>`).join('');
+  marco('Áreas de las tareas', `
+    <p class="meta">Elija el área responsable de cada tarea; se guarda al cambiarla.</p>
+    <div class="chips"><button type="button" data-act="adm-tf" data-val="sin" class="${F === 'sin' ? 'on' : ''}">Sin área (${sinArea})</button>
+      <button type="button" data-act="adm-tf" data-val="todas" class="${F === 'todas' ? 'on' : ''}">Todas</button>
+      ${[...S.areas.values()].map(a => `<button type="button" data-act="adm-tf" data-val="${a.id}" class="${F === a.id ? 'on' : ''}">${esc(a.nombre)}</button>`).join('')}</div>
+    ${ts.map(t => `<div class="card"><div class="row1"><b>${esc(t.codigo)}</b><span class="meta">${esc(t.frecuencia || '')}</span>
+      ${t.responsable_texto && !t.area_id ? `<span class="tag">Cronograma: ${esc(t.responsable_texto)}</span>` : ''}</div>
+      ${rutaLinea(t)}<div class="act">${esc(t.actividad)}</div>
+      <select class="sel" data-act="adm-tarea" data-id="${t.id}">${opts(t.area_id)}</select></div>`).join('') || '<p class="aviso ok">Todas las tareas tienen área asignada ✔</p>'}`, { atras: '#/mas' });
+}
+
+document.addEventListener('click', async ev => {
+  const a = ev.target.closest('[data-act^="adm-"]'); if (!a || a.tagName === 'SELECT') return;
+  const act = a.dataset.act, id = a.dataset.id;
+  if (act === 'adm-tf') { S.admTareaFiltro = a.dataset.val; return render(); }
+  const u = (S.admUsuarios || []).find(x => x.id === id);
+  const pide = {
+    'adm-reiniciar': [`¿Reiniciar la contraseña de ${u?.nombre} ${u?.apellido} a la contraseña inicial? Deberá crear una nueva al entrar.`, 'admin_reiniciar_contrasena', { p_id: id }, 'Contraseña reiniciada'],
+    'adm-baja': [`¿Dar de baja a ${u?.nombre} ${u?.apellido}? No podrá entrar a la app.`, 'admin_activar', { p_id: id, p_activo: false }, 'Usuario dado de baja'],
+    'adm-alta': [`¿Reactivar a ${u?.nombre} ${u?.apellido}?`, 'admin_activar', { p_id: id, p_activo: true }, 'Usuario reactivado'],
+    'adm-cuenta': [null, 'admin_crear_cuenta', { p_id: id, p_correo: document.querySelector('#fusr [name=correo]')?.value.trim() }, 'Cuenta creada con la contraseña inicial'],
+  }[act];
+  if (!pide) return;
+  if (pide[0] && !confirm(pide[0])) return;
+  if (act === 'adm-cuenta' && !pide[2].p_correo) return toast('Escriba el correo', 'error');
+  a.disabled = true;
+  const { error } = await sb.rpc(pide[1], pide[2]);
+  a.disabled = false;
+  if (error) return toast(error.message, 'error');
+  toast(pide[3], 'ok'); await cargarUsuarios(); render();
+});
+document.addEventListener('change', async ev => {
+  const el = ev.target; if (el.dataset?.act !== 'adm-tarea') return;
+  const t = S.tareas.get(+el.dataset.id);
+  const { error } = await sb.rpc('admin_tarea_area', { p_tarea: +el.dataset.id, p_area: el.value || null });
+  if (error) { el.value = t.area_id || ''; return toast(error.message, 'error'); }
+  t.area_id = el.value || null; await guardarCache();
+  toast(`${t.codigo} → ${el.value ? S.areas.get(el.value)?.nombre : 'sin área'}`, 'ok');
+  if (S.admTareaFiltro !== 'todas') render();
+});
+document.addEventListener('input', ev => {
+  if (ev.target.id !== 'adm-buscar') return;
+  clearTimeout(S._admT); S._admT = setTimeout(() => { S.admFiltro = ev.target.value; const pos = ev.target.selectionStart; render(); setTimeout(() => { const i = document.getElementById('adm-buscar'); if (i) { i.focus(); i.setSelectionRange(pos, pos); } }, 50); }, 400);
+});
+
 // ------------------------------------------------------------------ EVIDENCIA ADICIONAL Y REACTIVAR
 document.addEventListener('change', async ev => {
   const el = ev.target; if (el.dataset?.act !== 'ex-foto') return;
@@ -1671,6 +1817,7 @@ navigator.serviceWorker?.addEventListener('message', ev => { if (ev.data?.tipo =
 function irA(h) { if (location.hash === h) render(); else location.hash = h; }
 function render() {
   if (!S.yo) return;
+  if (S.yo.debe_cambiar && online()) return vistaCrearContrasena();
   const h = location.hash || (esJefatura() ? '#/tablero' : '#/semana');
   const [, ruta, arg] = h.split('/');
   if (!['tarea', 'corregir'].includes(ruta)) { if (S.borrador && !S.borrador.correccion && ruta !== 'tarea') S.borrador = S.borrador; }
@@ -1682,6 +1829,9 @@ function render() {
   if (ruta === 'avisos') return vistaAvisos();
   if (ruta === 'mas') return vistaMas();
   if (ruta === 'tablero') return vistaTablero();
+  if (ruta === 'usuarios') return vistaUsuarios();
+  if (ruta === 'usuario') return vistaUsuario(arg);
+  if (ruta === 'tareas-area') return vistaTareasArea();
   if (ruta === 'informe') return vistaInforme();
   if (ruta === 'aprobar') return vistaAprobar();
   if (ruta === 'ejecucion') return vistaEjecucion(arg);
