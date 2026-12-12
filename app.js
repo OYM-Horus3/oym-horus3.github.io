@@ -566,11 +566,12 @@ async function vistaAprobar() {
     .eq('estado_aprob', 'Pendiente').neq('persona_id', S.yo.id).order('fin', { ascending: false }).limit(300);
   if (error) return marco('Aprobar', `<p class="err">${esc(error.message)}</p>`);
   await progPorIds(data.map(e => e.programacion_id));
-  const lista = data.filter(e => { const p = S.prog.find(x => x.id === e.programacion_id); return p && gestionaArea(tarea(p).area_id); });
-  S.porAprobar = lista.length;
+  const todasAprob = data.filter(e => { const p = S.prog.find(x => x.id === e.programacion_id); return p && gestionaArea(tarea(p).area_id); });
+  S.porAprobar = todasAprob.length;
+  const lista = todasAprob.filter(e => enArea(tarea(S.prog.find(x => x.id === e.programacion_id)).area_id));
   S._aprob = lista;
   const urls = await urlsFirmadas(lista.flatMap(e => (e.evidencias || []).filter(v => v.tipo !== 'firma').slice(0, 3).map(v => v.ruta)));
-  marco('Aprobar', lista.length ? `
+  marco('Aprobar', chipsArea() + (lista.length ? `
     <div class="acciones">
       <button class="btn" data-act="sel-todas">${S.selAprob.size === lista.length ? 'Quitar selección' : 'Seleccionar todas'}</button>
       <button class="btn primary" data-act="aprobar-sel" ${S.selAprob.size ? '' : 'disabled'}>Aprobar (${S.selAprob.size})</button>
@@ -586,13 +587,13 @@ async function vistaAprobar() {
           <div class="meta">${esc(nombre(e.persona_id))} · ${fechaHora(e.fin)}</div>
           <div class="mini">${(e.evidencias || []).slice(0, 3).map(v => urls[v.ruta] ? `<img src="${urls[v.ruta]}" alt="" loading="lazy">` : '').join('')}</div>
         </a></div>`;
-    }).join('')}` : '<p class="vacio">No hay registros por aprobar. ✔</p>');
+    }).join('')}` : '<p class="vacio">No hay registros por aprobar. ✔</p>'));
 }
 
 async function vistaEjecucion(id) {
   if (!online()) return necesitaRed('Registro');
   const { data: e, error } = await sb.from('ejecuciones')
-    .select('*,evidencias(id,ruta,tipo,tomada_en),checklist_respuestas(item_id,marca,valor_numero,valor_texto,conforme)').eq('id', id).maybeSingle();
+    .select('*,evidencias(id,ruta,tipo,tomada_en,agregada,subida_por,creado_en),checklist_respuestas(item_id,marca,valor_numero,valor_texto,conforme)').eq('id', id).maybeSingle();
   if (error || !e) return marco('Registro', `<p class="err">${esc(error?.message || 'No encontrado')}</p>`);
   await progPorIds([e.programacion_id]);
   const p = S.prog.find(x => x.id === e.programacion_id), t = tarea(p), q = equipo(p);
@@ -601,15 +602,28 @@ async function vistaEjecucion(id) {
   const resp = new Map((e.checklist_respuestas || []).map(r => [r.item_id, r]));
   const valor = (i, r) => !r ? '—' : i.tipo_dato === 'marca' ? (r.marca ? 'Completo' : 'Incompleto')
     : i.tipo_dato === 'numero' ? `${r.valor_numero ?? '—'} ${esc(i.unidad || '')}` : esc(r.valor_texto ?? '—');
-  const puede = e.estado_aprob === 'Pendiente' && e.persona_id !== S.yo.id && gestionaArea(t.area_id);
+  const puede = e.estado_aprob === 'Pendiente' && e.persona_id !== S.yo.id && gestionaArea(t.area_id) && !e.anulada;
+  const gestor = gestionaArea(t.area_id) || esJefatura();
+  const tecnicoConUsuario = S.personas.has(e.persona_id) && !e.anulada;
+  if (!S.extra || S.extra.ej !== e.id) S.extra = { ej: e.id, fotos: [], modo: 'corregir' };
+  const X = S.extra;
+  const thsX = (await Promise.all(X.fotos.map(async fid => { const f = await fotos.get(fid); return f ? `<div class="th"><img src="${URL.createObjectURL(f.blob)}" alt=""><button type="button" data-act="ex-quitar" data-id="${fid}">✕</button></div>` : ''; }))).join('');
   marco(t.codigo + (q ? ' · ' + q.codigo : ''), `
     <p class="act">${esc(t.actividad)}</p>
-    <p class="meta">${esc(nombre(e.persona_id))} · ${fechaHora(e.fin)} · Estado: <b>${esc(e.estado_aprob)}</b></p>
+    ${e.anulada ? `<p class="aviso late">Registro reemplazado: reactivado por ${esc(nombre(e.reactivada_por))} el ${fechaHora(e.reactivada_en)} para volver a ejecutar. Motivo: ${esc(e.motivo_reactivacion || '')}</p>` : ''}
+    ${!e.anulada && e.reactivada_en ? `<p class="aviso">Reactivado para corregir por ${esc(nombre(e.reactivada_por))} el ${fechaHora(e.reactivada_en)}: ${esc(e.motivo_reactivacion || '')}</p>` : ''}
+    <p class="meta">${esc(e.responsable_texto || nombre(e.persona_id))} · ${fechaHora(e.fin)} · Estado: <b>${esc(e.estado_aprob)}</b>${e.historica ? ' · Historial' : ''}${e.registro_tardio ? ' · Registro tardío' : ''}</p>
     <div class="row1"><span class="tag ${e.resultado === 'OK' ? 'ok' : 'late'}">${esc(e.resultado)}</span>
       ${e.lat ? `<a href="https://maps.google.com/?q=${e.lat},${e.lon}" target="_blank" rel="noopener">Ver ubicación GPS</a>` : '<span class="meta">Sin GPS</span>'}</div>
     ${e.observaciones ? `<p>${esc(e.observaciones)}</p>` : ''}
     <h2>Evidencia</h2>
-    <div class="galeria">${(e.evidencias || []).map(v => urls[v.ruta] ? `<a href="${urls[v.ruta]}" target="_blank" rel="noopener"><img src="${urls[v.ruta]}" alt=""></a>` : '').join('') || '<p class="meta">Sin fotos</p>'}</div>
+    <div class="galeria">${(e.evidencias || []).map(v => urls[v.ruta] ? `<a href="${urls[v.ruta]}" target="_blank" rel="noopener" class="${v.agregada ? 'agregada' : ''}"><img src="${urls[v.ruta]}" alt="">${v.agregada ? `<small>Agregada por ${esc(nombre(v.subida_por))} · ${fechaHora(v.creado_en)}</small>` : ''}</a>` : '').join('') || '<p class="meta">Sin fotos</p>'}</div>
+    ${gestor ? `<details class="bloque" ${X.fotos.length ? 'open' : ''}><summary>📷 Agregar evidencia</summary>
+      <div class="fotos">${thsX}
+        <label class="add">📷<span>Cámara</span><input type="file" accept="image/*" capture="environment" data-act="ex-foto" hidden></label>
+        <label class="add">🖼<span>Archivo / galería</span><input type="file" accept="image/*" multiple data-act="ex-foto" hidden></label></div>
+      ${X.fotos.length ? `<button class="btn primary" data-act="ex-guardar" data-id="${e.id}">Guardar ${X.fotos.length} foto${X.fotos.length > 1 ? 's' : ''}</button>` : ''}
+    </details>` : ''}
     ${chk ? `<h2>${esc(chk.nombre)}</h2><table class="tabla">${chk.items.filter(i => resp.has(i.id)).map(i => { const r = resp.get(i.id);
       return `<tr class="${r.conforme === false ? 'nc' : ''}"><td>${i.numero}</td><td>${esc(i.actividad)}</td><td>${valor(i, r)}</td></tr>`; }).join('')}</table>` : ''}
     ${e.firma_ruta && urls[e.firma_ruta] ? `<h2>Firma</h2><img class="firma" src="${urls[e.firma_ruta]}" alt="Firma">` : ''}
@@ -617,6 +631,12 @@ async function vistaEjecucion(id) {
       <button class="btn primary big" data-act="aprobar-una" data-id="${e.id}">Aprobar</button>
       <label class="lbl">Motivo de rechazo<textarea id="motivo" rows="2" placeholder="Ej.: falta foto de la placa del equipo"></textarea></label>
       <button class="btn danger" data-act="rechazar" data-id="${e.id}">Rechazar y devolver al técnico</button>` : ''}
+    ${gestor && !puede && !e.anulada ? (tecnicoConUsuario ? `<details class="bloque"><summary>↩ Reactivar al técnico (${esc(nombre(e.persona_id))})</summary>
+      <div class="seg">${[['corregir', 'Devolver para corregir'], ['repetir', 'Volver a ejecutar completa']].map(([v, l]) => `<button type="button" data-act="ex-modo" data-val="${v}" class="${X.modo === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <p class="meta">${X.modo === 'corregir' ? 'El mismo registro vuelve al técnico; corrige observaciones o agrega fotos y lo reenvía a aprobación.' : 'Este registro queda como antecedente y la tarea vuelve a estar pendiente para que el técnico la ejecute completa de nuevo (checklist, fotos y firma).'}</p>
+      <label class="lbl">Motivo<textarea id="ex-motivo" rows="2" placeholder="Ej.: la medición de aislamiento quedó incompleta"></textarea></label>
+      <button class="btn danger" data-act="ex-reactivar" data-id="${e.id}">Reactivar</button></details>`
+      : `<p class="meta">Este registro no tiene un técnico con usuario en la app (historial o cuadrilla); solo se le pueden agregar fotos.</p>`) : ''}
   `, { atras: S._volver || '#/aprobar' });
 }
 
@@ -705,13 +725,13 @@ async function actualizarProg(ids, cambios, ok) {
 // ---------------- Correctivos
 S.filtroCorr = 'Abierto';
 function vistaCorrectivos() {
-  const todos = misCorrectivos();
+  const todos = misCorrectivos().filter(c => enArea(c.area_id));
   const est = S.filtroCorr;
   const lista = todos.filter(c => est === 'Abiertos' ? c.estado !== 'Cerrado' : c.estado === est || (est === 'Abierto' && c.estado === 'Abierto'));
   const ord = { Alta: 0, Media: 1, Baja: 2 };
   lista.sort((a, b) => ord[a.prioridad] - ord[b.prioridad] || b.abierto_en.localeCompare(a.abierto_en));
   const cuenta = e => todos.filter(c => c.estado === e).length;
-  marco('Correctivos', `
+  marco('Correctivos', `${chipsArea()}
     <div class="seg filtro">${['Abierto', 'En proceso', 'Cerrado'].map(e => `<button type="button" data-act="filtro-corr" data-val="${e}" class="${est === e ? 'on' : ''}">${e} (${cuenta(e)})</button>`).join('')}</div>
     ${lista.length ? lista.map(c => {
       const q = c.equipo_id ? S.equipos.get(c.equipo_id) : null;
@@ -962,13 +982,13 @@ const barra = (lbl, pct, extra = '') => `<div class="hbar"><span class="l">${esc
 async function vistaTablero() {
   const R = rangoPeriodo();
   const cab = `<div class="seg filtro">${['semana', 'mes', 'año'].map(t => `<button type="button" data-act="per-tipo" data-val="${t}" class="${S.periodo.tipo === (t === 'año' ? 'anio' : t) ? 'on' : ''}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div>
-    <div class="periodo"><button class="ic" data-act="per-mover" data-val="-1">‹</button><b>${esc(R.titulo)}</b><button class="ic" data-act="per-mover" data-val="1">›</button></div>`;
+    <div class="periodo"><button class="ic" data-act="per-mover" data-val="-1">‹</button><b>${esc(R.titulo)}</b><button class="ic" data-act="per-mover" data-val="1">›</button></div>${chipsArea()}`;
   if (!online()) return marco('Tablero', cab + '<p class="vacio">El tablero necesita conexión a internet.</p>');
   marco('Tablero', cab + '<div class="cargando">Calculando indicadores…</div>');
-  const { data: T, error } = await sb.rpc('tablero', { p_desde: R.desde, p_hasta: R.hasta });
+  const { data: T, error } = await sb.rpc('tablero', { p_desde: R.desde, p_hasta: R.hasta, p_area: S.filtroArea || null });
   if ((location.hash || (esJefatura() ? '#/tablero' : '#/semana')) !== '#/tablero') return;
   if (error) return marco('Tablero', cab + `<p class="err">${esc(error.message)}</p>`);
-  S._tablero = T;
+  S._tablero = T; T.area = S.filtroArea ? (S.areas.get(S.filtroArea)?.nombre || S.filtroArea) : '';
   const C = T.cumplimiento, K = T.correctivos;
   const porAprobar = T.aprobaciones.reduce((a, x) => a + x.registros, 0);
   const tile = (v, l, cls = '') => `<div class="tile ${cls}"><b>${v}</b><span>${l}</span></div>`;
@@ -1032,7 +1052,7 @@ async function tableroExcel() {
   ws.getCell('A1').font = { bold: true, size: 14, color: { argb: 'FFFFFFFF' } };
   ws.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: XL.azul } };
   ws.getRow(1).height = 24;
-  ws.addRow([`Periodo: ${T.desde} a ${T.hasta}`, '', '', '', '', '', '', `Generado: ${fechaHora(T.generado)}`]).font = { italic: true, color: { argb: XL.marino } };
+  ws.addRow([`Periodo: ${T.desde} a ${T.hasta}${T.area ? ' · Área: ' + T.area : ''}`, '', '', '', '', '', '', `Generado: ${fechaHora(T.generado)}`]).font = { italic: true, color: { argb: XL.marino } };
   const seccion = t => { ws.addRow([]); const r = ws.addRow([t]); r.font = { bold: true, size: 12, color: { argb: XL.azul } }; };
   const tabla = (cab, filas, pctCols = []) => {
     const h = ws.addRow(cab);
@@ -1278,6 +1298,55 @@ document.addEventListener('click', async ev => {
   a.disabled = false; a.textContent = txt;
 });
 
+// ------------------------------------------------------------------ EVIDENCIA ADICIONAL Y REACTIVAR
+document.addEventListener('change', async ev => {
+  const el = ev.target; if (el.dataset?.act !== 'ex-foto') return;
+  for (const file of el.files) { const blob = await comprimir(file); const fid = uuid(); await fotos.put({ id: fid, blob, tomada_en: new Date().toISOString() }); S.extra.fotos.push(fid); }
+  render();
+});
+document.addEventListener('click', async ev => {
+  const a = ev.target.closest('[data-act^="ex-"]'); if (!a || a.tagName === 'INPUT') return;
+  const act = a.dataset.act;
+  if (act === 'ex-quitar') { S.extra.fotos = S.extra.fotos.filter(f => f !== a.dataset.id); await fotos.del(a.dataset.id); return render(); }
+  if (act === 'ex-modo') { S.extra.modo = a.dataset.val; return render(); }
+  if (!online()) return toast('Necesita conexión', 'error');
+  if (act === 'ex-guardar') {
+    a.disabled = true; a.textContent = 'Subiendo…';
+    try {
+      const rutas = [];
+      for (const fid of S.extra.fotos) {
+        const f = await fotos.get(fid), ruta = `extra/${a.dataset.id}/${fid}.jpg`;
+        const { error } = await sb.storage.from(BUCKET).upload(ruta, f.blob, { contentType: 'image/jpeg' });
+        if (error && !/exists|Duplicate/i.test(error.message)) throw error;
+        rutas.push(ruta);
+      }
+      const { data, error } = await sb.rpc('agregar_evidencia', { p_ejecucion: a.dataset.id, p_rutas: rutas });
+      if (error) throw error;
+      for (const fid of S.extra.fotos) await fotos.del(fid);
+      S.extra.fotos = []; toast(`${data} foto${data === 1 ? '' : 's'} agregada${data === 1 ? '' : 's'}`, 'ok'); return render();
+    } catch (e) { a.disabled = false; a.textContent = 'Guardar fotos'; return toast(e.message || String(e), 'error'); }
+  }
+  if (act === 'ex-reactivar') {
+    const motivo = document.getElementById('ex-motivo').value.trim();
+    if (!motivo) return toast('Escriba el motivo', 'error');
+    if (!confirm(S.extra.modo === 'corregir' ? '¿Devolver este registro al técnico para corregir?' : '¿Reactivar la tarea para que el técnico la vuelva a ejecutar completa?')) return;
+    const { error } = await sb.rpc('reactivar', { p_ejecucion: a.dataset.id, p_modo: S.extra.modo, p_motivo: motivo });
+    if (error) return toast(error.message, 'error');
+    S._progSem = null; toast('Tarea reactivada; el técnico ya fue notificado', 'ok'); return render();
+  }
+});
+
+// ------------------------------------------------------------------ FILTRO POR ÁREA (jefaturas)
+S.filtroArea = '';
+const enArea = area => !S.filtroArea || area === S.filtroArea;
+function chipsArea() {
+  if (!esJefatura() || !S.areas.size) return '';
+  const orden = ['MANTO', 'LAB', 'OPER', 'CAMPO', 'SSO', 'DOC'];
+  const as = [...S.areas.values()].sort((a, b) => orden.indexOf(a.id) - orden.indexOf(b.id));
+  return `<div class="chips area"><button type="button" data-act="filtro-area" data-val="" class="${!S.filtroArea ? 'on' : ''}">Todas las áreas</button>${as.map(a => `<button type="button" data-act="filtro-area" data-val="${a.id}" class="${S.filtroArea === a.id ? 'on' : ''}">${esc(a.nombre)}</button>`).join('')}</div>`;
+}
+document.addEventListener('click', ev => { const a = ev.target.closest('[data-act="filtro-area"]'); if (a) { S.filtroArea = a.dataset.val; render(); } });
+
 // ------------------------------------------------------------------ SEMANAS, REGISTRO TARDÍO Y EJECUTADAS (0.9)
 S.planSem = null;           // semana que se ve en Planificar (null = la actual)
 S._progSem = null;          // { key, filas } de una semana que no es la actual
@@ -1301,14 +1370,14 @@ async function cargarSemana(W) {
   return data;
 }
 const progPlan = () => S.planSem ? (S._progSem?.filas || []) : S.prog;
-const visibleEnPlan = p => { const t = tarea(p); return t.id && (!t.cubierta_por || p.origen) && gestionaArea(t.area_id); };
+const visibleEnPlan = p => { const t = tarea(p); return t.id && (!t.cubierta_por || p.origen) && gestionaArea(t.area_id) && enArea(t.area_id); };
 function barraSemanas(W) {
   const tipo = mismaSemana(W, semActual()) ? 'Semana actual' : esPasada(W) ? 'Semana pasada' : 'Semana próxima';
   const lim = semanaContrato(W.lunes) <= 1;
   return `<div class="semanabar"><button class="ic" data-act="sem-mover" data-val="-1" ${lim ? 'disabled' : ''}>‹</button>
     <div><b>${esc(etiquetaSem(W))}</b><small class="${tipo === 'Semana actual' ? 'act' : tipo === 'Semana pasada' ? 'pas' : 'fut'}">${tipo}</small></div>
     <button class="ic" data-act="sem-mover" data-val="1">›</button></div>
-    ${S.planSem ? '<a href="#/planificar" data-act="sem-hoy" class="hoy">Volver a la semana actual</a>' : ''}`;
+    ${S.planSem ? '<a href="#/planificar" data-act="sem-hoy" class="hoy">Volver a la semana actual</a>' : ''}${chipsArea()}`;
 }
 
 async function vistaPlanificarSemana() {
@@ -1327,7 +1396,7 @@ async function vistaPlanificarSemana() {
 
 // ---- semana próxima sin preparar: vista previa desde el Cronograma
 function vistaSemanaFutura(W, cab) {
-  const tareas = [...S.tareas.values()].filter(t => !t.cubierta_por && (t.semanas || []).includes(W.semana) && W.anio === 2026 && gestionaArea(t.area_id));
+  const tareas = [...S.tareas.values()].filter(t => !t.cubierta_por && (t.semanas || []).includes(W.semana) && W.anio === 2026 && gestionaArea(t.area_id) && enArea(t.area_id));
   const porTipo = tipo => [...S.equipos.values()].filter(e => e.tipo === tipo).length;
   const deps = new Map();
   for (const t of tareas) { const d = depto(t); if (!deps.has(d)) deps.set(d, []); deps.get(d).push(t); }
@@ -1485,7 +1554,7 @@ async function vistaEjecutadas() {
   if (!online()) return marco('Ejecutadas', filtros + '<p class="vacio">Necesita conexión.</p>', { atras: '#/mas' });
   marco('Ejecutadas', filtros + '<div class="cargando">Buscando…</div>', { atras: '#/mas' });
   const d0 = new Date(Date.parse(CONTRATO_S01) + (Math.min(F.desde, F.hasta) - 1) * 7 * 864e5), d1 = new Date(Date.parse(CONTRATO_S01) + Math.max(F.desde, F.hasta) * 7 * 864e5);
-  let q = sb.from('ejecuciones').select('id,fin,resultado,estado_aprob,historica,registro_tardio,responsable_texto,persona_id,observaciones,programacion:programacion_id(id,anio,semana_iso,tarea_id,equipo_id)')
+  let q = sb.from('ejecuciones').select('id,fin,resultado,estado_aprob,historica,registro_tardio,anulada,responsable_texto,persona_id,observaciones,programacion:programacion_id(id,anio,semana_iso,tarea_id,equipo_id)')
     .gte('fin', `${d0.toISOString().slice(0, 10)}T06:00:00Z`).lt('fin', `${d1.toISOString().slice(0, 10)}T06:00:00Z`).order('fin', { ascending: false }).limit(1000);
   if (F.res) q = q.eq('resultado', F.res);
   if (F.persona) q = q.eq('persona_id', F.persona);
@@ -1508,7 +1577,7 @@ async function vistaEjecutadas() {
       return `<a class="card" href="#/ejecucion/${e.id}" data-volver="#/ejecutadas">
         <div class="row1"><b>${esc(t.codigo || '')}</b>${q2 ? `<span>${esc(q2.codigo)}</span>` : ''}${etiquetaDepto(t)}
           <span class="tag ${e.resultado === 'OK' ? 'ok' : e.resultado === 'No OK' ? 'late' : ''}">${esc(e.resultado)}</span>
-          ${e.estado_aprob !== 'Aprobada' ? `<span class="tag">${esc(e.estado_aprob)}</span>` : ''}${e.historica ? '<span class="tag">Historial</span>' : ''}${e.registro_tardio ? '<span class="tag">Tardío</span>' : ''}</div>
+          ${e.estado_aprob !== 'Aprobada' ? `<span class="tag">${esc(e.estado_aprob)}</span>` : ''}${e.historica ? '<span class="tag">Historial</span>' : ''}${e.registro_tardio ? '<span class="tag">Tardío</span>' : ''}${e.anulada ? '<span class="tag late">Reemplazada</span>' : ''}</div>
         <div class="act">${esc(t.actividad || '')}</div>
         <div class="meta">${fechaHora(e.fin)} · ${esc(quien(e))} · S${String(semanaContrato(lunesISO(e.programacion.anio, e.programacion.semana_iso))).padStart(2, '0')}</div></a>`; }).join('') || '<p class="vacio">No hay registros con estos filtros.</p>'}`, { atras: '#/mas' });
 }

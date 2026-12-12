@@ -205,3 +205,10 @@ a.hoy { display: block; text-align: center; font-size: .8rem; margin-bottom: 8px
 .filtros select, .filtros input { margin: 2px 0 6px; padding: 8px; font-size: .85rem; }
 .filtros input[type=search] { grid-column: 1 / -1; }
 .lista .item .tag { margin-left: auto; }
+
+/* ---------- 0.10: evidencia adicional, reactivar, filtro por área ---------- */
+.galeria a.agregada { position: relative; outline: 3px solid var(--amarillo); border-radius: 6px; }
+.galeria a small { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(51,63,80,.85); color: #fff; font-size: .55rem; padding: 2px 4px; border-radius: 0 0 6px 6px; }
+details.bloque { border: 1px solid var(--gris); border-radius: var(--radio); padding: 10px 12px; margin: 12px 0; background: #fff; }
+details.bloque summary { cursor: pointer; font-weight: 700; color: var(--azul); }
+.chips.area button.on { background: var(--marino); border-color: var(--marino); }
