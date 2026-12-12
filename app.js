@@ -1553,9 +1553,11 @@ async function vistaEjecutadas() {
     <input type="search" data-fej="texto" placeholder="Buscar código, equipo o texto" value="${esc(F.texto)}"></div>`;
   if (!online()) return marco('Ejecutadas', filtros + '<p class="vacio">Necesita conexión.</p>', { atras: '#/mas' });
   marco('Ejecutadas', filtros + '<div class="cargando">Buscando…</div>', { atras: '#/mas' });
-  const d0 = new Date(Date.parse(CONTRATO_S01) + (Math.min(F.desde, F.hasta) - 1) * 7 * 864e5), d1 = new Date(Date.parse(CONTRATO_S01) + Math.max(F.desde, F.hasta) * 7 * 864e5);
-  let q = sb.from('ejecuciones').select('id,fin,resultado,estado_aprob,historica,registro_tardio,anulada,responsable_texto,persona_id,observaciones,programacion:programacion_id(id,anio,semana_iso,tarea_id,equipo_id)')
-    .gte('fin', `${d0.toISOString().slice(0, 10)}T06:00:00Z`).lt('fin', `${d1.toISOString().slice(0, 10)}T06:00:00Z`).order('fin', { ascending: false }).limit(1000);
+  // se filtra por la semana a la que pertenece la tarea (no por la fecha del registro):
+  // así un registro hecho antes o después de su semana aparece en su semana
+  let q = sb.from('ejecuciones').select('id,fin,resultado,estado_aprob,historica,registro_tardio,anulada,responsable_texto,persona_id,observaciones,programacion:programacion_id!inner(id,anio,semana_iso,semana_contrato,tarea_id,equipo_id)')
+    .gte('programacion.semana_contrato', Math.min(F.desde, F.hasta)).lte('programacion.semana_contrato', Math.max(F.desde, F.hasta))
+    .order('fin', { ascending: false }).limit(1000);
   if (F.res) q = q.eq('resultado', F.res);
   if (F.persona) q = q.eq('persona_id', F.persona);
   const { data, error } = await q;
