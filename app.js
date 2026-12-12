@@ -51,7 +51,7 @@ async function descargar() {
   S.semana = semanaISO();
   const { anio, semana } = S.semana;
   const [t, c, i, e, p, r, a, pe, co, pa, mx, ar] = await Promise.all([
-    sb.from('tareas_plan').select('id,codigo,seccion,actividad,frecuencia,veces_semana,area_id,responsable_texto,asignacion,tipo_equipo,checklist_id,acepta_captura,cubierta_por,ruta').eq('activo', true),
+    sb.from('tareas_plan').select('id,codigo,seccion,actividad,frecuencia,veces_semana,area_id,responsable_texto,asignacion,tipo_equipo,checklist_id,acepta_captura,cubierta_por,ruta,semanas').eq('activo', true),
     sb.from('checklists').select('id,codigo,nombre,tipo_equipo,notas').eq('activo', true),
     sb.from('checklist_items').select('*').order('numero'),
     sb.from('equipos').select('id,codigo,tipo,ubicacion_id,grupo').eq('activo', true),
@@ -524,6 +524,7 @@ function vistaMas() {
     <div class="card"><b>${esc(S.yo.nombre)} ${esc(S.yo.apellido)}</b><div class="meta">${esc(S.yo.puesto)} · ${esc(S.yo.rol)} · ${esc(S.yo.area_id)}</div></div>
     ${{ granted: '<p class="aviso ok">🔔 Notificaciones activadas en este celular</p>', denied: '<p class="aviso late">Notificaciones bloqueadas. Actívelas en Ajustes del teléfono → Aplicaciones → O&M Horus III (o Chrome) → Notificaciones.</p>', no: '' }[pushEstado()] ?? '<button class="btn primary" data-act="activar-push">Activar notificaciones</button>'}
     ${esGestor() ? '<a class="btn primary" href="#/informe">📄 Informe semanal para garantías</a>' : ''}
+    <a class="btn" href="#/ejecutadas">✅ Actividades ejecutadas</a>
     ${esJefatura() ? '<a class="btn" href="#/semana">📋 Mi semana (mis tareas)</a>' : esGestor() ? '<a class="btn" href="#/tablero">📊 Tablero de indicadores</a>' : ''}
     <a class="btn" href="#/pendientes">Sincronización${S.pendientes ? ` (${S.pendientes} pendientes)` : ''}</a>
     <a class="btn" href="#/rechazados">Mis registros rechazados${S.rechazadas.length ? ` (${S.rechazadas.length})` : ''}</a>
@@ -557,6 +558,7 @@ async function progPorIds(ids) {
 // ---------------- Aprobar
 S.selAprob = new Set();
 async function vistaAprobar() {
+  S._volver = null;
   if (!online()) return necesitaRed('Aprobar');
   marco('Aprobar', '<div class="cargando">Cargando registros…</div>');
   const { data, error } = await sb.from('ejecuciones')
@@ -615,12 +617,12 @@ async function vistaEjecucion(id) {
       <button class="btn primary big" data-act="aprobar-una" data-id="${e.id}">Aprobar</button>
       <label class="lbl">Motivo de rechazo<textarea id="motivo" rows="2" placeholder="Ej.: falta foto de la placa del equipo"></textarea></label>
       <button class="btn danger" data-act="rechazar" data-id="${e.id}">Rechazar y devolver al técnico</button>` : ''}
-  `, { atras: '#/aprobar' });
+  `, { atras: S._volver || '#/aprobar' });
 }
 
 // ---------------- Planificar
 function gruposPlan() {
-  const filas = S.prog.filter(p => { const t = tarea(p); return t.id && !t.cubierta_por && gestionaArea(t.area_id) && p.estado !== 'Ejecutada'; });
+  const filas = progPlan().filter(p => visibleEnPlan(p) && p.estado !== 'Ejecutada');
   const g = new Map();
   for (const p of filas) {
     const k = `${p.tarea_id}|${p.anio}|${p.semana_iso}`;
@@ -631,7 +633,7 @@ function gruposPlan() {
     .sort((a, b) => (b.sinAsignar > 0) - (a.sinAsignar > 0) || a.tarea.codigo.localeCompare(b.tarea.codigo, 'es', { numeric: true }));
 }
 S.filtroMatriz = '';
-function vistaPlanificar() {
+function vistaPlanificar(cab = '') {
   const todos = gruposPlan();
   const raices = [...new Set(todos.map(g => (g.tarea.ruta || [])[0]).filter(Boolean))].sort();
   const gs = S.filtroMatriz ? todos.filter(g => (g.tarea.ruta || [])[0] === S.filtroMatriz) : todos;
@@ -647,7 +649,7 @@ function vistaPlanificar() {
       <div class="act">${esc(g.tarea.actividad)}</div>
       <div class="meta">${esc(g.tarea.frecuencia)} · ${esc(g.tarea.area_id || g.tarea.responsable_texto || '')}${asig.length ? ' · ' + esc(asig.join(', ')) : g.tarea.asignacion === 'libre' ? ' · libre para el área' : ''}</div></a>`;
   };
-  marco('Planificar semana', `${chips}
+  marco('Planificar', `${cab}${chips}
     ${sin.length ? `<h2>Por asignar (${sin.length})</h2>${sin.map(fila).join('')}` : '<p class="aviso ok">Todas las tareas que requieren asignación ya tienen responsable.</p>'}
     ${resto.length ? `<details class="hechas"><summary>Otras tareas pendientes (${resto.length})</summary>${resto.map(fila).join('')}</details>` : ''}`);
 }
@@ -655,7 +657,7 @@ function vistaPlanificar() {
 function vistaAsignar(key) {
   const g = gruposPlan().find(x => x.key === key);
   if (!g) return irA('#/planificar');
-  const { lunes } = S.semana;
+  const { lunes } = semVista();
   const dias = [...Array(7)].map((_, i) => new Date(lunes.getTime() + i * 864e5));
   const DIAS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
   const area = g.tarea.area_id;
@@ -693,7 +695,7 @@ async function actualizarProg(ids, cambios, ok) {
     const { error } = await sb.from('programacion').update(cambios).in('id', ids.slice(i, i + 100));
     if (error) return toast(error.message, 'error');
   }
-  for (const p of S.prog) if (ids.includes(p.id)) Object.assign(p, cambios);
+  for (const p of [...S.prog, ...(S._progSem?.filas || [])]) if (ids.includes(p.id)) Object.assign(p, cambios);
   await guardarCache();
   toast(ok, 'ok');
   S._asig = null;
@@ -1276,6 +1278,290 @@ document.addEventListener('click', async ev => {
   a.disabled = false; a.textContent = txt;
 });
 
+// ------------------------------------------------------------------ SEMANAS, REGISTRO TARDÍO Y EJECUTADAS (0.9)
+S.planSem = null;           // semana que se ve en Planificar (null = la actual)
+S._progSem = null;          // { key, filas } de una semana que no es la actual
+const semActual = () => S.semana;
+const mismaSemana = (a, b) => a.anio === b.anio && a.semana === b.semana;
+const semVista = () => S.planSem || semActual();
+const esPasada = W => W.lunes < semActual().lunes;
+const etiquetaSem = W => `S${W.semana} · ${rangoSemana(W.lunes)} · S${String(semanaContrato(W.lunes)).padStart(2, '0')} contrato`;
+function moverSemana(paso) {
+  const W = semVista(), l = new Date(W.lunes.getTime() + paso * 7 * 864e5);
+  const n = semanaISO(l);
+  S.planSem = mismaSemana(n, semActual()) ? null : n;
+  S._progSem = null;
+}
+async function cargarSemana(W) {
+  const key = `${W.anio}-${W.semana}`;
+  if (S._progSem?.key === key) return S._progSem.filas;
+  const { data, error } = await sb.from('programacion').select('*').eq('anio', W.anio).eq('semana_iso', W.semana).limit(5000);
+  if (error) throw error;
+  S._progSem = { key, filas: data };
+  return data;
+}
+const progPlan = () => S.planSem ? (S._progSem?.filas || []) : S.prog;
+const visibleEnPlan = p => { const t = tarea(p); return t.id && (!t.cubierta_por || p.origen) && gestionaArea(t.area_id); };
+function barraSemanas(W) {
+  const tipo = mismaSemana(W, semActual()) ? 'Semana actual' : esPasada(W) ? 'Semana pasada' : 'Semana próxima';
+  const lim = semanaContrato(W.lunes) <= 1;
+  return `<div class="semanabar"><button class="ic" data-act="sem-mover" data-val="-1" ${lim ? 'disabled' : ''}>‹</button>
+    <div><b>${esc(etiquetaSem(W))}</b><small class="${tipo === 'Semana actual' ? 'act' : tipo === 'Semana pasada' ? 'pas' : 'fut'}">${tipo}</small></div>
+    <button class="ic" data-act="sem-mover" data-val="1">›</button></div>
+    ${S.planSem ? '<a href="#/planificar" data-act="sem-hoy" class="hoy">Volver a la semana actual</a>' : ''}`;
+}
+
+async function vistaPlanificarSemana() {
+  const W = semVista();
+  const cab = barraSemanas(W);
+  if (!S.planSem) return vistaPlanificar(cab);
+  if (!online()) return marco('Planificar', cab + '<p class="vacio">Para ver otras semanas se necesita conexión.</p>');
+  marco('Planificar', cab + '<div class="cargando">Cargando semana…</div>');
+  let filas;
+  try { filas = await cargarSemana(W); } catch (e) { return marco('Planificar', cab + `<p class="err">${esc(e.message)}</p>`); }
+  if (location.hash !== '#/planificar') return;
+  if (esPasada(W)) return vistaSemanaPasada(W, cab, filas.filter(visibleEnPlan));
+  if (!filas.length) return vistaSemanaFutura(W, cab);
+  return vistaPlanificar(cab);
+}
+
+// ---- semana próxima sin preparar: vista previa desde el Cronograma
+function vistaSemanaFutura(W, cab) {
+  const tareas = [...S.tareas.values()].filter(t => !t.cubierta_por && (t.semanas || []).includes(W.semana) && W.anio === 2026 && gestionaArea(t.area_id));
+  const porTipo = tipo => [...S.equipos.values()].filter(e => e.tipo === tipo).length;
+  const deps = new Map();
+  for (const t of tareas) { const d = depto(t); if (!deps.has(d)) deps.set(d, []); deps.get(d).push(t); }
+  const dentro = (W.lunes - semActual().lunes) / (7 * 864e5) <= 4;
+  marco('Planificar', cab + `
+    <p class="aviso">Vista previa según el Cronograma: <b>${tareas.length} tareas</b>. ${dentro ? 'Prepare la semana para poder asignarlas por adelantado.' : 'Se puede preparar hasta 4 semanas antes.'}</p>
+    ${dentro ? `<button class="btn primary big" data-act="sem-preparar">Preparar semana</button>` : ''}
+    ${W.anio !== 2026 ? '<p class="meta">El Cronograma cargado es el de 2026.</p>' : ''}
+    ${[...deps].map(([d, ts]) => `<h2>${esc(d)} (${ts.length})</h2>${ts.sort((a, b) => a.codigo.localeCompare(b.codigo, 'es', { numeric: true })).map(t => `
+      <div class="card"><div class="row1"><b>${esc(t.codigo)}</b>${t.checklist_id ? '<span class="tag">Checklist</span>' : ''}${t.tipo_equipo ? `<span class="cnt">${porTipo(t.tipo_equipo)} equipos</span>` : ''}</div>
+      ${rutaLinea(t)}<div class="act">${esc(t.actividad)}</div><div class="meta">${esc(t.frecuencia)}${t.veces_semana > 1 ? ` · ${t.veces_semana} veces` : ''}</div></div>`).join('')}`).join('') || '<p class="vacio">El Cronograma no tiene tareas para esta semana.</p>'}`);
+}
+
+// ---- semana pasada: ejecutadas, pendientes y registro tardío
+function gruposDe(filas) {
+  const g = new Map();
+  for (const p of filas) {
+    const k = `${p.tarea_id}|${p.anio}|${p.semana_iso}`;
+    if (!g.has(k)) g.set(k, { key: k, tarea: tarea(p), filas: [] });
+    g.get(k).filas.push(p);
+  }
+  return [...g.values()].map(x => ({ ...x, hechas: x.filas.filter(f => f.estado === 'Ejecutada').length }))
+    .sort((a, b) => a.tarea.codigo.localeCompare(b.tarea.codigo, 'es', { numeric: true }));
+}
+function vistaSemanaPasada(W, cab, filas) {
+  const gs = gruposDe(filas.filter(p => !S.filtroMatriz || (tarea(p).ruta || [])[0] === S.filtroMatriz));
+  const pend = gs.filter(g => g.hechas < g.filas.length), ok = gs.filter(g => g.hechas === g.filas.length);
+  const tot = filas.length, hech = filas.filter(f => f.estado === 'Ejecutada').length;
+  const tarj = g => `<a class="card ${g.hechas === g.filas.length ? 'done' : ''}" href="#/pasada/${encodeURIComponent(g.key)}">
+      <div class="row1"><b>${esc(g.tarea.codigo)}</b>${etiquetaDepto(g.tarea)}<span class="cnt">${g.hechas}/${g.filas.length}</span>
+      ${g.filas.some(f => f.origen === 'historial') ? '<span class="tag">Historial</span>' : ''}</div>
+      ${rutaLinea(g.tarea)}<div class="act">${esc(g.tarea.actividad)}</div><div class="meta">${esc(g.tarea.frecuencia)}</div></a>`;
+  const opciones = [...S.tareas.values()].filter(t => !t.codigo.startsWith('CHK') && gestionaArea(t.area_id))
+    .sort((a, b) => a.codigo.localeCompare(b.codigo, 'es', { numeric: true }))
+    .map(t => `<option value="${t.id}">${esc(t.codigo)} · ${esc(t.actividad.slice(0, 60))}</option>`).join('');
+  marco('Planificar', cab + `
+    <div class="tiles"><div class="tile"><b>${tot}</b><span>Programadas</span></div><div class="tile"><b>${hech}</b><span>Ejecutadas</span></div>
+      <div class="tile ${tot - hech ? 'bad' : ''}"><b>${tot - hech}</b><span>Pendientes</span></div></div>
+    ${pend.length ? `<h2>Pendientes (${pend.length})</h2><p class="meta">Toque una tarea para registrar su ejecución atrasada.</p>${pend.map(tarj).join('')}` : '<p class="aviso ok">Todo lo de esta semana está registrado ✔</p>'}
+    ${ok.length ? `<details class="hechas"><summary>Ejecutadas (${ok.length})</summary>${ok.map(tarj).join('')}</details>` : ''}
+    ${semanaContrato(W.lunes) >= 1 ? `<h2>Agregar tarea del Cronograma</h2>
+      <p class="meta">Para registrar algo que se hizo esta semana pero no estaba programado.</p>
+      <select id="ag-tarea" class="sel"><option value="">— Elegir tarea —</option>${opciones}</select>
+      <button class="btn" data-act="sem-agregar">Agregar a esta semana</button>` : ''}`);
+}
+
+function vistaPasadaGrupo(key) {
+  const g = gruposDe((S._progSem?.filas || []).filter(visibleEnPlan)).find(x => x.key === key);
+  if (!g) return irA('#/planificar');
+  const filas = g.filas.slice().sort((a, b) => (equipo(a)?.codigo || '').localeCompare(equipo(b)?.codigo || '', 'es', { numeric: true }) || a.repeticion - b.repeticion);
+  const W = semVista();
+  marco(g.tarea.codigo, `${rutaBloque(g.tarea)}<p class="act">${esc(g.tarea.actividad)}</p>
+    <p class="meta">${esc(etiquetaSem(W))} · ${g.hechas} de ${g.filas.length} ejecutadas</p>
+    <div class="lista">${filas.map(f => {
+      const e = equipo(f), lbl = e ? e.codigo : g.filas.length > 1 ? `Registro ${f.repeticion}${f.fecha_programada ? ' · ' + f.fecha_programada.split('-').reverse().slice(0, 2).join('/') : ''}` : 'Registro';
+      return `<div class="item"><b>${esc(lbl)}</b>${f.estado === 'Ejecutada' ? '<span class="tag ok">Ejecutada</span>'
+        : `<span class="tag late">${esc(f.estado)}</span><a class="btn mini" href="#/tardio/${f.id}">Registrar</a>`}</div>`;
+    }).join('')}</div>`, { atras: '#/planificar' });
+}
+
+// ---- formulario de registro tardío
+S.tardio = null;
+async function vistaTardio(id) {
+  if (!online()) return marco('Registro tardío', '<p class="vacio">Necesita conexión.</p>', { atras: '#/planificar' });
+  let p = (S._progSem?.filas || []).find(x => x.id === id) || S.prog.find(x => x.id === id);
+  if (!p) { const { data } = await sb.from('programacion').select('*').eq('id', id).maybeSingle(); p = data; }
+  if (!p) return irA('#/planificar');
+  const t = tarea(p), q = equipo(p), lun = lunesISO(p.anio, p.semana_iso);
+  const cc = String(semanaContrato(lun)).padStart(2, '0');
+  if (!S.tardio || S.tardio.prog !== id) {
+    S.tardio = { prog: id, fotos: [], hist: new Set(), disp: null };
+    // fotos del historial de ese ítem y semana que aún no están ligadas a un registro
+    const base = `historial/S${cc}/${t.codigo}`, rutas = [];
+    const ls = async pre => { const { data } = await sb.storage.from(BUCKET).list(pre, { limit: 200 }); for (const o of data || []) { if (o.id) rutas.push(`${pre}/${o.name}`); else await ls(`${pre}/${o.name}`); } };
+    try { await ls(base); } catch { /* sin fotos */ }
+    let usadas = new Set();
+    if (rutas.length) { const { data } = await sb.from('evidencias').select('ruta').in('ruta', rutas); usadas = new Set((data || []).map(x => x.ruta)); }
+    const libres = rutas.filter(r => !usadas.has(r));
+    S.tardio.disp = libres.length ? await urlsFirmadas(libres) : {};
+  }
+  const T = S.tardio, hoy = hoyGT().toISOString().slice(0, 10);
+  const ini = new Date(Math.max(lun.getTime(), Date.parse(CONTRATO_S01))).toISOString().slice(0, 10);
+  const finSem = new Date(Math.min(lun.getTime() + 6 * 864e5, Date.parse(hoy))).toISOString().slice(0, 10);
+  const defecto = p.fecha_programada && p.fecha_programada >= ini && p.fecha_programada <= finSem ? p.fecha_programada : ini;
+  const gente = [...S.personas.values()].filter(x => S.yo.es_admin || S.yo.rol === 'jefatura' || !t.area_id || x.area_id === t.area_id || x.area_id === S.yo.area_id)
+    .sort((a, b) => a.nombre.localeCompare(b.nombre));
+  const ths = (await Promise.all(T.fotos.map(async fid => { const f = await fotos.get(fid); return f ? `<div class="th"><img src="${URL.createObjectURL(f.blob)}" alt=""><button type="button" data-act="td-quitar" data-id="${fid}">✕</button></div>` : ''; }))).join('');
+  const disp = Object.entries(T.disp || {});
+  marco('Registro tardío', `
+    ${rutaBloque(t)}
+    <p class="act">${esc(t.codigo)}${q ? ' · ' + esc(q.codigo) : ''} — ${esc(t.actividad)}</p>
+    <p class="meta">S${p.semana_iso} · ${rangoSemana(lun)} · S${cc} contrato · Departamento: ${etiquetaDepto(t)}</p>
+    <p class="aviso">Quedará marcado como <b>registro tardío</b> a su nombre y aprobado.</p>
+    <label class="lbl">Fecha en que se realizó<input type="date" id="td-fecha" min="${ini}" max="${finSem}" value="${T.fecha || defecto}"></label>
+    <label class="lbl">Hora<input type="time" id="td-hora" value="${T.hora || '10:00'}"></label>
+    <label class="lbl">¿Quién la realizó?<select id="td-persona"><option value="">— Elegir —</option>
+      ${gente.map(x => `<option value="${x.id}" ${T.persona === x.id ? 'selected' : ''}>${esc(x.nombre)} ${esc(x.apellido)} · ${esc(x.puesto)}</option>`).join('')}
+      <option value="otro" ${T.persona === 'otro' ? 'selected' : ''}>Otra persona o cuadrilla (escribir)</option></select></label>
+    <input id="td-otro" class="${T.persona === 'otro' ? '' : 'oculto'}" placeholder="Nombre de quien la realizó" value="${esc(T.otro || '')}">
+    <h2>Resultado</h2>
+    <div class="seg">${['OK', 'No OK', 'N/A'].map(v => `<button type="button" data-act="td-res" data-val="${v}" class="${T.res === v ? 'on' : ''}">${v}</button>`).join('')}</div>
+    <label class="lbl">Observaciones<textarea id="td-obs" rows="3" placeholder="Qué se hizo, hallazgos…">${esc(T.obs || '')}</textarea></label>
+    <h2>Evidencia <small>(mínimo 1 foto)</small></h2>
+    ${disp.length ? `<p class="meta">Fotos del historial de ${esc(t.codigo)} en S${cc} que aún no tienen registro:</p>
+      <div class="galeria sel">${disp.map(([r, u]) => `<label class="${T.hist.has(r) ? 'on' : ''}"><input type="checkbox" data-act="td-hist" data-ruta="${esc(r)}" ${T.hist.has(r) ? 'checked' : ''}><img src="${u}" alt=""></label>`).join('')}</div>` : ''}
+    <div class="fotos">${ths}<label class="add">🖼<span>Agregar desde galería</span><input type="file" accept="image/*" multiple data-act="td-foto" hidden></label></div>
+    <button class="btn primary big" data-act="td-guardar">Guardar registro tardío</button>`, { atras: S._progSem ? `#/pasada/${encodeURIComponent(`${p.tarea_id}|${p.anio}|${p.semana_iso}`)}` : '#/planificar' });
+}
+function leerTardio() {
+  const T = S.tardio; if (!T) return;
+  const v = id => document.getElementById(id)?.value;
+  T.fecha = v('td-fecha'); T.hora = v('td-hora'); T.persona = v('td-persona'); T.otro = v('td-otro'); T.obs = v('td-obs');
+}
+async function guardarTardio(btn) {
+  leerTardio(); const T = S.tardio;
+  if (!T.fecha) return toast('Indique la fecha', 'error');
+  if (!T.persona || (T.persona === 'otro' && !T.otro?.trim())) return toast('Indique quién la realizó', 'error');
+  if (!T.res) return toast('Elija el resultado', 'error');
+  if (!T.fotos.length && !T.hist.size) return toast('Agregue al menos 1 foto', 'error');
+  btn.disabled = true; btn.textContent = 'Guardando…';
+  try {
+    const id = uuid(), rutas = [...T.hist];
+    for (const fid of T.fotos) {
+      const f = await fotos.get(fid), ruta = `tardio/${id}/${fid}.jpg`;
+      const { error } = await sb.storage.from(BUCKET).upload(ruta, f.blob, { contentType: 'image/jpeg' });
+      if (error && !/exists|Duplicate/i.test(error.message)) throw error;
+      rutas.push(ruta);
+    }
+    const { error } = await sb.rpc('registrar_tardio', { p_id: id, p_prog: T.prog, p_persona: T.persona === 'otro' ? null : T.persona,
+      p_responsable: T.persona === 'otro' ? T.otro.trim() : null, p_fecha: `${T.fecha}T${T.hora || '10:00'}:00-06:00`,
+      p_resultado: T.res, p_observaciones: T.obs || null, p_fotos: rutas });
+    if (error) throw error;
+    for (const fid of T.fotos) await fotos.del(fid);
+    const p = (S._progSem?.filas || []).find(x => x.id === T.prog); if (p) p.estado = 'Ejecutada';
+    S.tardio = null; toast('Registro tardío guardado', 'ok');
+    history.back();
+  } catch (e) { toast(e.message || String(e), 'error'); btn.disabled = false; btn.textContent = 'Guardar registro tardío'; }
+}
+
+// ---- Ejecutadas
+S.fEj = null;
+async function vistaEjecutadas() {
+  const act = semanaContrato(semActual().lunes);
+  S.fEj ||= { desde: Math.max(1, act - 3), hasta: act, area: '', persona: '', res: '', texto: '', matriz: '' };
+  const F = S.fEj;
+  const opSem = sel => [...Array(act)].map((_, i) => i + 1).map(n => `<option value="${n}" ${n === sel ? 'selected' : ''}>S${String(n).padStart(2, '0')} · ${rangoSemana(new Date(Date.parse(CONTRATO_S01) + (n - 1) * 7 * 864e5))}</option>`).join('');
+  const gestor = esGestor();
+  const filtros = `<div class="filtros">
+    <label>Desde<select data-fej="desde">${opSem(F.desde)}</select></label><label>Hasta<select data-fej="hasta">${opSem(F.hasta)}</select></label>
+    ${gestor ? `<label>Departamento<select data-fej="area"><option value="">Todos</option>${[...S.areas.values()].filter(a => esJefatura() || a.id === S.yo.area_id).map(a => `<option value="${a.id}" ${F.area === a.id ? 'selected' : ''}>${esc(a.nombre)}</option>`).join('')}</select></label>` : ''}
+    <label>Matriz<select data-fej="matriz"><option value="">Todas</option>${[...S.matrices.keys()].filter(c => !c.includes('.')).map(c => `<option value="${c}" ${F.matriz === c ? 'selected' : ''}>${c} ${esc(nombreMatriz(c))}</option>`).join('')}</select></label>
+    <label>Resultado<select data-fej="res"><option value="">Todos</option>${['OK', 'No OK', 'N/A'].map(r => `<option ${F.res === r ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
+    ${gestor ? `<label>Persona<select data-fej="persona"><option value="">Todas</option>${[...S.personas.values()].sort((a, b) => a.nombre.localeCompare(b.nombre)).map(p => `<option value="${p.id}" ${F.persona === p.id ? 'selected' : ''}>${esc(p.nombre)} ${esc(p.apellido)}</option>`).join('')}</select></label>` : ''}
+    <input type="search" data-fej="texto" placeholder="Buscar código, equipo o texto" value="${esc(F.texto)}"></div>`;
+  if (!online()) return marco('Ejecutadas', filtros + '<p class="vacio">Necesita conexión.</p>', { atras: '#/mas' });
+  marco('Ejecutadas', filtros + '<div class="cargando">Buscando…</div>', { atras: '#/mas' });
+  const d0 = new Date(Date.parse(CONTRATO_S01) + (Math.min(F.desde, F.hasta) - 1) * 7 * 864e5), d1 = new Date(Date.parse(CONTRATO_S01) + Math.max(F.desde, F.hasta) * 7 * 864e5);
+  let q = sb.from('ejecuciones').select('id,fin,resultado,estado_aprob,historica,registro_tardio,responsable_texto,persona_id,observaciones,programacion:programacion_id(id,anio,semana_iso,tarea_id,equipo_id)')
+    .gte('fin', `${d0.toISOString().slice(0, 10)}T06:00:00Z`).lt('fin', `${d1.toISOString().slice(0, 10)}T06:00:00Z`).order('fin', { ascending: false }).limit(1000);
+  if (F.res) q = q.eq('resultado', F.res);
+  if (F.persona) q = q.eq('persona_id', F.persona);
+  const { data, error } = await q;
+  if (location.hash !== '#/ejecutadas') return;
+  if (error) return marco('Ejecutadas', filtros + `<p class="err">${esc(error.message)}</p>`, { atras: '#/mas' });
+  const txt = F.texto.trim().toLowerCase();
+  const lista = data.filter(e => {
+    const t = S.tareas.get(e.programacion?.tarea_id) || {}, q2 = e.programacion?.equipo_id ? S.equipos.get(e.programacion.equipo_id) : null;
+    if (F.area && t.area_id !== F.area) return false;
+    if (F.matriz && (t.ruta || [])[0] !== F.matriz) return false;
+    if (txt && !`${t.codigo} ${t.actividad} ${q2?.codigo || ''} ${e.observaciones || ''} ${e.responsable_texto || ''}`.toLowerCase().includes(txt)) return false;
+    return true;
+  });
+  S._ejLista = lista;
+  const quien = e => e.responsable_texto || nombre(e.persona_id);
+  marco('Ejecutadas', filtros + `
+    <p class="meta">${lista.length} registros${data.length === 1000 ? ' (se muestran los 1000 más recientes; acote el rango)' : ''} · <a href="#" data-act="ej-excel">Descargar Excel</a></p>
+    ${lista.map(e => { const t = S.tareas.get(e.programacion?.tarea_id) || {}, q2 = e.programacion?.equipo_id ? S.equipos.get(e.programacion.equipo_id) : null;
+      return `<a class="card" href="#/ejecucion/${e.id}" data-volver="#/ejecutadas">
+        <div class="row1"><b>${esc(t.codigo || '')}</b>${q2 ? `<span>${esc(q2.codigo)}</span>` : ''}${etiquetaDepto(t)}
+          <span class="tag ${e.resultado === 'OK' ? 'ok' : e.resultado === 'No OK' ? 'late' : ''}">${esc(e.resultado)}</span>
+          ${e.estado_aprob !== 'Aprobada' ? `<span class="tag">${esc(e.estado_aprob)}</span>` : ''}${e.historica ? '<span class="tag">Historial</span>' : ''}${e.registro_tardio ? '<span class="tag">Tardío</span>' : ''}</div>
+        <div class="act">${esc(t.actividad || '')}</div>
+        <div class="meta">${fechaHora(e.fin)} · ${esc(quien(e))} · S${String(semanaContrato(lunesISO(e.programacion.anio, e.programacion.semana_iso))).padStart(2, '0')}</div></a>`; }).join('') || '<p class="vacio">No hay registros con estos filtros.</p>'}`, { atras: '#/mas' });
+}
+async function ejecutadasExcel() {
+  const L = S._ejLista || []; await cargarScript('./vendor/exceljs.min.js');
+  const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Ejecutadas', { views: [{ state: 'frozen', ySplit: 1 }] });
+  ws.columns = [12, 12, 12, 60, 18, 14, 10, 12, 26, 12, 40].map(w => ({ width: w }));
+  const h = ws.addRow(['Fecha', 'Semana', 'Ítem', 'Actividad', 'Departamento', 'Equipo', 'Resultado', 'Aprobación', 'Responsable', 'Origen', 'Observaciones']);
+  h.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F3A5F' } }; });
+  for (const e of L) {
+    const t = S.tareas.get(e.programacion?.tarea_id) || {}, q2 = e.programacion?.equipo_id ? S.equipos.get(e.programacion.equipo_id) : null;
+    ws.addRow([new Date(e.fin), `S${String(semanaContrato(lunesISO(e.programacion.anio, e.programacion.semana_iso))).padStart(2, '0')}`, t.codigo, t.actividad, depto(t), q2?.codigo || '',
+      e.resultado, e.estado_aprob, e.responsable_texto || nombre(e.persona_id), e.historica ? 'Historial' : e.registro_tardio ? 'Registro tardío' : 'App', e.observaciones || '']).getCell(1).numFmt = 'dd/mm/yyyy hh:mm';
+  }
+  ws.autoFilter = 'A1:K1';
+  descargarBlob(new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Ejecutadas S${String(S.fEj.desde).padStart(2, '0')}-S${String(S.fEj.hasta).padStart(2, '0')}.xlsx`);
+}
+
+document.addEventListener('click', async ev => {
+  const a = ev.target.closest('[data-act^="sem-"],[data-act^="td-"],[data-act="ej-excel"],[data-volver]'); if (!a) return;
+  if (a.dataset.volver) { S._volver = a.dataset.volver; return; }
+  const act = a.dataset.act;
+  if (act === 'sem-mover') { ev.preventDefault(); moverSemana(+a.dataset.val); return render(); }
+  if (act === 'sem-hoy') { ev.preventDefault(); S.planSem = null; S._progSem = null; return render(); }
+  if (act === 'sem-preparar') {
+    const W = semVista(); a.disabled = true; a.textContent = 'Preparando…';
+    const { data, error } = await sb.rpc('preparar_semana', { p_anio: W.anio, p_semana: W.semana });
+    if (error) { a.disabled = false; a.textContent = 'Preparar semana'; return toast(error.message, 'error'); }
+    toast(`Semana preparada: ${data} registros`, 'ok'); S._progSem = null; return render();
+  }
+  if (act === 'sem-agregar') {
+    const id = +document.getElementById('ag-tarea').value; if (!id) return toast('Elija la tarea', 'error');
+    const W = semVista();
+    const { data, error } = await sb.rpc('agregar_tarea_semana', { p_tarea: id, p_anio: W.anio, p_semana: W.semana });
+    if (error) return toast(error.message, 'error');
+    S._progSem = null; S.tardio = null; return irA(`#/tardio/${data}`);
+  }
+  if (act === 'td-res') { leerTardio(); S.tardio.res = a.dataset.val; return render(); }
+  if (act === 'td-hist') { leerTardio(); a.checked ? S.tardio.hist.add(a.dataset.ruta) : S.tardio.hist.delete(a.dataset.ruta); a.closest('label').classList.toggle('on', a.checked); return; }
+  if (act === 'td-quitar') { leerTardio(); S.tardio.fotos = S.tardio.fotos.filter(f => f !== a.dataset.id); await fotos.del(a.dataset.id); return render(); }
+  if (act === 'td-guardar') return guardarTardio(a);
+  if (act === 'ej-excel') { ev.preventDefault(); return ejecutadasExcel().catch(e => toast(e.message, 'error')); }
+});
+document.addEventListener('change', async ev => {
+  const el = ev.target;
+  if (el.id === 'td-persona') { leerTardio(); document.getElementById('td-otro').classList.toggle('oculto', el.value !== 'otro'); return; }
+  if (el.dataset.act === 'td-foto') {
+    leerTardio();
+    for (const file of el.files) { const blob = await comprimir(file); const fid = uuid(); await fotos.put({ id: fid, blob, tomada_en: new Date().toISOString() }); S.tardio.fotos.push(fid); }
+    return render();
+  }
+  if (el.dataset.fej) { S.fEj[el.dataset.fej] = ['desde', 'hasta'].includes(el.dataset.fej) ? +el.value : el.value; return render(); }
+});
 // ------------------------------------------------------------------ notificaciones push
 const pushPosible = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 const pushEstado = () => !pushPosible() ? 'no' : Notification.permission; // default | granted | denied | no
@@ -1328,7 +1614,10 @@ function render() {
   if (ruta === 'informe') return vistaInforme();
   if (ruta === 'aprobar') return vistaAprobar();
   if (ruta === 'ejecucion') return vistaEjecucion(arg);
-  if (ruta === 'planificar') return vistaPlanificar();
+  if (ruta === 'planificar') return vistaPlanificarSemana();
+  if (ruta === 'pasada') return vistaPasadaGrupo(decodeURIComponent(arg));
+  if (ruta === 'tardio') return vistaTardio(arg);
+  if (ruta === 'ejecutadas') return vistaEjecutadas();
   if (ruta === 'asignar') return vistaAsignar(decodeURIComponent(arg));
   if (ruta === 'correctivos') return vistaCorrectivos();
   if (ruta === 'correctivo') return vistaCorrectivo(arg);
