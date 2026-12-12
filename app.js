@@ -46,7 +46,7 @@ async function descargar() {
   if (!online() || !S.user) return;
   const { data: yo, error: e1 } = await sb.from('personas').select('*').eq('auth_id', S.user.id).maybeSingle();
   if (e1) throw e1;
-  if (!yo) throw new Error('Su usuario no está ligado a una persona de la app. Avise a la jefatura de Manto.');
+  if (!yo) throw new Error('Su acceso no está activo (dado de baja, vencido o sin persona asignada). Consulte al administrador de la app.');
   S.yo = yo;
   S.semana = semanaISO();
   const { anio, semana } = S.semana;
@@ -71,7 +71,7 @@ async function descargar() {
   S.areas = new Map(ar.data.map(x => [x.id, x]));
   S.personas = new Map(pe.data.map(x => [x.id, x]));
   S.correctivos = co.data;
-  S.porAprobar = yo.rol === 'tecnico' ? 0 : (pa.count || 0);
+  S.porAprobar = ['tecnico', 'monitoreo'].includes(yo.rol) ? 0 : (pa.count || 0);
   S.tareas = new Map(t.data.map(x => [x.id, x]));
   const items = new Map();
   for (const it of i.data) { if (!items.has(it.checklist_id)) items.set(it.checklist_id, []); items.get(it.checklist_id).push(it); }
@@ -162,7 +162,8 @@ async function sincronizar() {
 // ------------------------------------------------------------------ reglas de presentación
 const tarea = p => S.tareas.get(p.tarea_id) || {};
 const equipo = p => p.equipo_id ? S.equipos.get(p.equipo_id) : null;
-const esGestor = () => S.yo && (S.yo.rol !== 'tecnico');
+const esGestor = () => S.yo && (['supervisor', 'jefatura'].includes(S.yo.rol) || S.yo.es_admin);
+const esMonitoreo = () => S.yo?.rol === 'monitoreo';
 
 function visibleParaMi(p) {
   const t = tarea(p);
@@ -222,9 +223,10 @@ function marco(titulo, cuerpo, { atras } = {}) {
 }
 
 function pestanas() {
-  const h = location.hash || (esJefatura() ? '#/tablero' : '#/semana');
+  const h = location.hash || (esJefatura() || esMonitoreo() ? '#/tablero' : '#/semana');
   const tab = (ruta, ico, txt, badge = '') => `<a href="#/${ruta}" class="${h.startsWith('#/' + ruta) || (ruta === 'semana' && (h === '' || h.startsWith('#/visita') || h.startsWith('#/tarea'))) ? 'act' : ''}">${ico}<span>${txt}</span>${badge}</a>`;
   const abiertos = misCorrectivos().filter(c => c.estado !== 'Cerrado').length;
+  if (esMonitoreo()) return tab('tablero', '📊', 'Tablero') + tab('ejecutadas', '✅', 'Ejecutadas') + tab('informe', '📄', 'Informe') + tab('mas', '☰', 'Más');
   if (esJefatura()) return tab('tablero', '📊', 'Tablero') + tab('planificar', '🗓', 'Planificar')
     + tab('aprobar', '✔', 'Aprobar', S.porAprobar ? `<i>${S.porAprobar}</i>` : '')
     + tab('correctivos', '🔧', 'Correctivos', abiertos ? `<i>${abiertos}</i>` : '') + tab('mas', '☰', 'Más', '<i data-badge="pend"></i>');
@@ -521,14 +523,15 @@ function vistaAvisos() {
 
 function vistaMas() {
   marco('Más', `
-    <div class="card"><b>${esc(S.yo.nombre)} ${esc(S.yo.apellido)}</b><div class="meta">${esc(S.yo.puesto)} · ${esc(S.yo.rol)} · ${esc(S.yo.area_id)}</div></div>
+    <div class="card"><b>${esc(S.yo.nombre)} ${esc(S.yo.apellido)}</b><div class="meta">${esc(S.yo.puesto)} · ${esc(ROLES[S.yo.rol] || S.yo.rol)}${esMonitoreo() ? '' : ' · ' + esc(S.areas.get(S.yo.area_id)?.nombre || S.yo.area_id)}${S.yo.es_admin ? ' · Administrador' : ''}${S.yo.es_sso ? ' · SSO' : ''}</div></div>
     ${{ granted: '<p class="aviso ok">🔔 Notificaciones activadas en este celular</p>', denied: '<p class="aviso late">Notificaciones bloqueadas. Actívelas en Ajustes del teléfono → Aplicaciones → O&M Horus III (o Chrome) → Notificaciones.</p>', no: '' }[pushEstado()] ?? '<button class="btn primary" data-act="activar-push">Activar notificaciones</button>'}
-    ${esGestor() ? '<a class="btn primary" href="#/informe">📄 Informe semanal para garantías</a>' : ''}
+    ${esGestor() || esMonitoreo() ? '<a class="btn primary" href="#/informe">📄 Informe semanal para garantías</a>' : ''}
     <a class="btn" href="#/ejecutadas">✅ Actividades ejecutadas</a>
+    ${!esMonitoreo() ? `<a class="btn" href="#/sso">🦺 Seguridad SSO${soySSO() ? ' (registrar y consultar)' : ''}</a>` : ''}
     ${S.yo.es_admin ? '<h2>Administración</h2><a class="btn" href="#/usuarios">👥 Usuarios y contraseñas</a><a class="btn" href="#/tareas-area">🗂 Áreas de las tareas</a>' : ''}
     ${esJefatura() ? '<a class="btn" href="#/semana">📋 Mi semana (mis tareas)</a>' : esGestor() ? '<a class="btn" href="#/tablero">📊 Tablero de indicadores</a>' : ''}
-    <a class="btn" href="#/pendientes">Sincronización${S.pendientes ? ` (${S.pendientes} pendientes)` : ''}</a>
-    <a class="btn" href="#/rechazados">Mis registros rechazados${S.rechazadas.length ? ` (${S.rechazadas.length})` : ''}</a>
+    ${esMonitoreo() ? `<p class="meta">Acceso de consulta${S.yo.monitoreo_area ? ' · ' + esc(S.areas.get(S.yo.monitoreo_area)?.nombre || '') : ' · todas las áreas'}${S.yo.acceso_hasta ? ' · vigente hasta ' + S.yo.acceso_hasta.split('-').reverse().join('/') : ''}</p>` : `<a class="btn" href="#/pendientes">Sincronización${S.pendientes ? ` (${S.pendientes} pendientes)` : ''}</a>
+    <a class="btn" href="#/rechazados">Mis registros rechazados${S.rechazadas.length ? ` (${S.rechazadas.length})` : ''}</a>`}
     <button class="btn" data-act="refrescar">Actualizar datos</button>
     <button class="btn" data-act="salir">Cerrar sesión</button>
     <p class="pie">O&amp;M Horus III v${APP_VERSION} · Horus energy · Grupo Onyx</p>`);
@@ -907,6 +910,7 @@ document.addEventListener('click', async ev => {
     const n = S.avisos.find(x => x.id === a.dataset.id);
     if (n && !n.leida) { n.leida = true; sb.from('notificaciones').update({ leida: true }).eq('id', n.id).then(() => {}); guardarCache(); }
     if (n?.enlace?.startsWith('/semana')) return irA('#/semana');
+    if (n?.enlace?.startsWith('/sso') || n?.enlace?.startsWith('/ejecucion')) return irA('#' + n.enlace);
     if (n?.tipo === 'rechazada') return irA('#/rechazados');
     render();
   }
@@ -951,6 +955,7 @@ document.addEventListener('keyup', ev => { if (ev.target.dataset?.act === 'filtr
 
 // ------------------------------------------------------------------ TABLERO (paso 5A)
 const esJefatura = () => S.yo && (S.yo.rol === 'jefatura' || S.yo.es_admin);
+const veTodasAreas = () => esJefatura() || (esMonitoreo() && !S.yo.monitoreo_area);
 S.periodo = { tipo: 'mes', ref: null };
 const MESES_L = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 const iso = d => d.toISOString().slice(0, 10);
@@ -1027,6 +1032,12 @@ async function vistaTablero() {
     ${T.aprobaciones.length ? `<table class="tabla t2"><tr><th>Aprobador</th><th>Registros</th><th>Días prom.</th><th>Máx.</th></tr>
       ${T.aprobaciones.map(a => `<tr><td>${esc(a.aprobador)}</td><td>${a.registros}</td><td>${a.dias_prom}</td><td class="${a.dias_max > 3 ? 'rojo' : ''}">${a.dias_max}</td></tr>`).join('')}</table>` : '<p class="aviso ok">Todo aprobado ✔</p>'}
 
+    ${T.sso ? `<h2>Seguridad (SSO)</h2>
+    <div class="tiles">${tile(T.sso.abiertas, 'Abiertas', T.sso.abiertas ? 'med' : '')}${tile(T.sso.altas_abiertas, 'Altas abiertas', T.sso.altas_abiertas ? 'bad' : '')}${tile(T.sso.cerradas, 'Cerradas')}</div>
+    <p class="meta">Días promedio de cierre: <b>${T.sso.dias_cierre}</b>${Object.keys(T.sso.por_tipo).length ? ' · ' + Object.entries(T.sso.por_tipo).map(([k, v]) => `${esc(k)} ${v}`).join(' · ') : ''}</p>
+    ${T.sso.por_area.map(x => `<div class="hbar"><span class="l">${esc(x.area)}</span><span class="b"><i class="${x.abiertas ? 'med' : 'ok'}" style="width:${100 * (x.total - x.abiertas) / x.total}%"></i></span><b>${x.total - x.abiertas}/${x.total}</b></div>`).join('')}
+    <div class="acciones"><button class="btn" data-act="sso-xlsx">📄 Informe SSO (Excel)</button><button class="btn" data-act="sso-pdf">📄 Informe SSO (PDF)</button></div>` : ''}
+
     <p class="pie">Calculado ${fechaHora(T.generado)}. Cada tarea de la semana pesa igual; las que tienen varios equipos o repeticiones cuentan en proporción a lo hecho. Las tareas incluidas en una visita de checklist se cuentan con la visita.</p>
     <a class="btn" href="#/informe">📄 Informe semanal para garantías</a>
     <button class="btn" data-act="per-csv">⬇ Descargar indicadores en Excel</button>`);
@@ -1087,11 +1098,18 @@ async function tableroExcel() {
     ...Object.entries(K.por_prioridad).map(([k, v]) => [`Prioridad ${k}`, v]), ...Object.entries(K.por_origen).map(([k, v]) => [`Origen: ${k}`, v]),
     ...Object.entries(K.por_tipo_equipo).map(([k, v]) => [`Equipo: ${k}`, v])]);
   seccion('6. Equipos con más fallas (Top 10)'); tabla(['Equipo', 'Tipo', 'No OK', 'Fuera de criterio'], T.equipos_no_ok.map(e => [e.equipo, e.tipo, e.no_ok, e.nc]));
+  if (T.sso) {
+    seccion('8. Seguridad (SSO)');
+    tabla(['Concepto', 'Cantidad'], [['Abiertas', T.sso.abiertas], ['Altas abiertas', T.sso.altas_abiertas], ['Cerradas', T.sso.cerradas], ['Días promedio de cierre', T.sso.dias_cierre],
+      ...Object.entries(T.sso.por_tipo).map(([k, v]) => [`Tipo: ${k}`, v]), ...Object.entries(T.sso.por_gravedad).map(([k, v]) => [`Gravedad: ${k}`, v]),
+      ...T.sso.por_area.map(x => [`Área: ${x.area} (abiertas ${x.abiertas})`, x.total])]);
+  }
   seccion('7. Aprobaciones pendientes'); tabla(['Aprobador', 'Registros', 'Días promedio', 'Días máximo'], T.aprobaciones.map(a => [a.aprobador, a.registros, a.dias_prom, a.dias_max]));
   ws.addRow([]); ws.addRow(['Cada tarea de la semana pesa igual; las de varios equipos o repeticiones cuentan en proporción a lo hecho. Las tareas incluidas en una visita de checklist se cuentan con la visita.']).font = { italic: true, size: 9 };
   ws.pageSetup = { paperSize: 1, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
   const buf = await wb.xlsx.writeBuffer();
   descargarBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Indicadores Horus III ${T.desde} a ${T.hasta}.xlsx`);
+  registrarDescarga('indicadores_excel', `${T.desde}..${T.hasta}`);
 }
 
 document.addEventListener('click', ev => {
@@ -1197,6 +1215,7 @@ async function informeExcel() {
   I.correctivos.forEach(c => { const r = wc.addRow([c.numero, c.equipo || '', c.descripcion, c.prioridad, c.estado, fechaHora(c.abierto), c.cerrado ? fechaHora(c.cerrado) : '']); r.alignment = { wrapText: true, vertical: 'top' }; });
   const buf = await wb.xlsx.writeBuffer();
   descargarBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Programa Mant. Preventivo ${E.pestana}.xlsx`);
+  registrarDescarga('garantias_excel', E.pestana);
 }
 
 async function imagenDataURL(src) {
@@ -1259,6 +1278,7 @@ async function informePDF() {
   const tot = doc.getNumberOfPages();
   for (let i = 2; i <= tot; i++) { doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120); doc.text(`Página ${i - 1} de ${tot - 1}`, doc.internal.pageSize.getWidth() - 10, doc.internal.pageSize.getHeight() - 5, { align: 'right' }); }
   descargarBlob(doc.output('blob'), `Informe Mant. Preventivo ${E.pestana}.pdf`);
+  registrarDescarga('garantias_pdf', E.pestana);
 }
 
 async function informeZip(btn) {
@@ -1284,6 +1304,7 @@ async function informeZip(btn) {
   if (btn) btn.textContent = 'Comprimiendo…';
   const blob = await zip.generateAsync({ type: 'blob' });
   descargarBlob(blob, `Fotos ${periodo}.zip`);
+  registrarDescarga('garantias_fotos_zip', periodo);
   if (fallas) toast(`${fallas} fotos no se pudieron descargar`, 'error');
 }
 
@@ -1325,7 +1346,7 @@ function vistaCrearContrasena() {
   });
 }
 
-const ROLES = { tecnico: 'Técnico', supervisor: 'Supervisor', jefatura: 'Jefatura' };
+const ROLES = { tecnico: 'Técnico', supervisor: 'Supervisor', jefatura: 'Jefatura', monitoreo: 'Monitoreo' };
 S.admUsuarios = null; S.admFiltro = '';
 async function cargarUsuarios() {
   const { data, error } = await sb.rpc('admin_usuarios');
@@ -1340,8 +1361,8 @@ async function vistaUsuarios() {
   const q = S.admFiltro.toLowerCase();
   const vis = L.filter(u => !q || `${u.nombre} ${u.apellido} ${u.puesto} ${u.correo} ${u.area_id}`.toLowerCase().includes(q));
   const fila = u => `<a class="card ${u.activo ? '' : 'baja'}" href="#/usuario/${u.id}">
-      <div class="row1"><b>${esc(u.nombre)} ${esc(u.apellido)}</b><span class="dep">${esc(S.areas.get(u.area_id)?.nombre || u.area_id)}</span>
-        ${u.es_admin ? '<span class="tag">Admin</span>' : ''}${!u.activo ? '<span class="tag late">De baja</span>' : !u.tiene_cuenta ? '<span class="tag late">Sin cuenta</span>' : u.debe_cambiar ? '<span class="tag">Contraseña inicial</span>' : ''}</div>
+      <div class="row1"><b>${esc(u.nombre)} ${esc(u.apellido)}</b><span class="dep">${u.rol === 'monitoreo' ? 'Monitoreo' + (u.monitoreo_area ? ' · ' + esc(S.areas.get(u.monitoreo_area)?.nombre || '') : '') : esc(S.areas.get(u.area_id)?.nombre || u.area_id)}</span>
+        ${u.es_admin ? '<span class="tag">Admin</span>' : ''}${u.es_sso ? '<span class="tag">SSO</span>' : ''}${u.acceso_hasta ? `<span class="tag ${u.acceso_hasta < new Date().toISOString().slice(0, 10) ? 'late' : ''}">Hasta ${u.acceso_hasta.split('-').reverse().join('/')}</span>` : ''}${!u.activo ? '<span class="tag late">De baja</span>' : !u.tiene_cuenta ? '<span class="tag late">Sin cuenta</span>' : u.debe_cambiar ? '<span class="tag">Contraseña inicial</span>' : ''}</div>
       <div class="meta">${esc(u.puesto)} · ${ROLES[u.rol] || u.rol} · ${esc(u.correo || 'sin correo')}</div>
       <div class="meta">${u.ultimo_acceso ? 'Último acceso ' + fechaHora(u.ultimo_acceso) : 'Nunca ha entrado'}</div></a>`;
   marco('Usuarios', `
@@ -1363,10 +1384,17 @@ function vistaUsuario(id) {
       <label class="lbl">Nombre<input name="nombre" class="sel" required value="${esc(u.nombre)}"></label>
       <label class="lbl">Apellido<input name="apellido" class="sel" required value="${esc(u.apellido)}"></label>
       <label class="lbl">Puesto<input name="puesto" class="sel" required value="${esc(u.puesto)}" placeholder="Ej.: Técnico 1, Supervisor Manto"></label>
-      <label class="lbl">Permiso en la app<select name="rol" class="sel">${Object.entries(ROLES).map(([k, v]) => `<option value="${k}" ${u.rol === k ? 'selected' : ''}>${v}${k === 'tecnico' ? ' (registra tareas)' : k === 'supervisor' ? ' (aprueba y planifica su área)' : ' (ve todo, aprueba y planifica)'}</option>`).join('')}</select></label>
-      <label class="lbl">Área<select name="area" class="sel">${opsArea}</select></label>
+      <label class="lbl">Permiso en la app<select name="rol" class="sel">${Object.entries(ROLES).map(([k, v]) => `<option value="${k}" ${u.rol === k ? 'selected' : ''}>${v}${k === 'tecnico' ? ' (registra tareas)' : k === 'supervisor' ? ' (aprueba y planifica su área)' : k === 'jefatura' ? ' (ve todo, aprueba y planifica)' : ' (solo consulta tablero e informes)'}</option>`).join('')}</select></label>
+      <label class="lbl ${u.rol === 'monitoreo' ? 'oculto' : ''}" id="u-area">Área<select name="area" class="sel">${opsArea}</select></label>
+      <div id="u-mon" class="${u.rol === 'monitoreo' ? '' : 'oculto'}">
+        <label class="lbl">Áreas que puede ver<select name="monarea" class="sel"><option value="">Todas las áreas</option>${[...S.areas.values()].map(a => `<option value="${a.id}" ${u.monitoreo_area === a.id ? 'selected' : ''}>${esc(a.nombre)}</option>`).join('')}</select></label>
+        <label class="lbl">Acceso vigente hasta <small>(opcional; para personas externas)</small><input type="date" name="hasta" class="sel" value="${u.acceso_hasta || ''}"></label>
+      </div>
       <label class="lbl">Correo de acceso<input name="correo" type="email" class="sel" ${nuevo || u.tiene_cuenta ? 'required' : ''} value="${esc(u.correo || '')}" placeholder="usuario@grupoonyx.com.gt"></label>
+      <div id="u-extra" class="${u.rol === 'monitoreo' ? 'oculto' : ''}">
       <label class="chkline"><input type="checkbox" name="admin" ${u.es_admin ? 'checked' : ''} ${yoMismo ? 'disabled' : ''}> Administrador (usuarios, contraseñas y áreas de tareas)</label>
+      <label class="chkline"><input type="checkbox" name="sso" ${u.es_sso ? 'checked' : ''}> SSO (registra observaciones de seguridad en toda la planta)</label>
+      </div>
       <button class="btn primary big" type="submit">${nuevo ? 'Crear usuario' : 'Guardar cambios'}</button>
     </form>
     ${nuevo ? '<p class="meta">Se crea con la contraseña inicial; al entrar por primera vez la app le pide crear la suya.</p>' : `
@@ -1381,7 +1409,8 @@ function vistaUsuario(id) {
     ev.preventDefault();
     const f = ev.target, b = f.querySelector('button[type=submit]');
     const datos = { p_nombre: f.nombre.value.trim(), p_apellido: f.apellido.value.trim(), p_puesto: f.puesto.value.trim(), p_rol: f.rol.value,
-      p_area: f.area.value, p_correo: f.correo.value.trim(), p_admin: yoMismo ? true : f.admin.checked };
+      p_area: f.area.value, p_correo: f.correo.value.trim(), p_admin: yoMismo ? true : f.admin.checked, p_sso: f.sso.checked,
+      p_monitoreo_area: f.monarea.value || null, p_acceso_hasta: f.hasta.value || null };
     b.disabled = true;
     const { error } = nuevo ? await sb.rpc('admin_crear_usuario', datos) : await sb.rpc('admin_actualizar_usuario', { p_id: u.id, ...datos });
     b.disabled = false;
@@ -1430,6 +1459,12 @@ document.addEventListener('click', async ev => {
   if (error) return toast(error.message, 'error');
   toast(pide[3], 'ok'); await cargarUsuarios(); render();
 });
+document.addEventListener('change', ev => {
+  if (ev.target.name !== 'rol' || !ev.target.closest('#fusr')) return;
+  const mon = ev.target.value === 'monitoreo';
+  ['u-area', 'u-extra'].forEach(id => document.getElementById(id).classList.toggle('oculto', mon));
+  document.getElementById('u-mon').classList.toggle('oculto', !mon);
+});
 document.addEventListener('change', async ev => {
   const el = ev.target; if (el.dataset?.act !== 'adm-tarea') return;
   const t = S.tareas.get(+el.dataset.id);
@@ -1443,6 +1478,235 @@ document.addEventListener('input', ev => {
   if (ev.target.id !== 'adm-buscar') return;
   clearTimeout(S._admT); S._admT = setTimeout(() => { S.admFiltro = ev.target.value; const pos = ev.target.selectionStart; render(); setTimeout(() => { const i = document.getElementById('adm-buscar'); if (i) { i.focus(); i.setSelectionRange(pos, pos); } }, 50); }, 400);
 });
+
+// ------------------------------------------------------------------ SEGURIDAD SSO (0.12)
+const TIPOS_SSO = ['Acto inseguro', 'Condición insegura', 'Falta de EPP', 'Buena práctica', 'Otro'];
+const GRAV = ['Baja', 'Media', 'Alta'];
+const soySSO = () => !!(S.yo?.es_sso || S.yo?.es_admin);
+S.ssoFiltro = { estado: 'Abierta', grav: '' };
+async function vistaSSO() {
+  if (esMonitoreo()) return irA('#/tablero');
+  if (!online()) return necesitaRed('Seguridad SSO');
+  marco('Seguridad SSO', '<div class="cargando">Cargando observaciones…</div>', { atras: '#/mas' });
+  const { data, error } = await sb.from('observaciones_sso').select('*, fotos_sso(id,ruta,etapa)').order('creado_en', { ascending: false }).limit(500);
+  if (error) return marco('Seguridad SSO', `<p class="err">${esc(error.message)}</p>`, { atras: '#/mas' });
+  S._sso = data;
+  const F = S.ssoFiltro;
+  const lista = data.filter(o => (!F.estado || o.estado === F.estado) && (!F.grav || o.gravedad === F.grav) && enArea(o.area_id));
+  const urls = await urlsFirmadas(lista.flatMap(o => (o.fotos_sso || []).filter(f => f.etapa === 'antes').slice(0, 1).map(f => f.ruta)));
+  const cuenta = e => data.filter(o => o.estado === e && enArea(o.area_id)).length;
+  marco('Seguridad SSO', `
+    ${soySSO() ? '<a class="btn primary" href="#/sso-nueva">➕ Nueva observación</a>' : ''}
+    ${chipsArea()}
+    <div class="seg filtro">${[['Abierta', 'Abiertas'], ['Cerrada', 'Cerradas'], ['', 'Todas']].map(([v, l]) => `<button type="button" data-act="sso-f" data-k="estado" data-val="${v}" class="${F.estado === v ? 'on' : ''}">${l}${v ? ` (${cuenta(v)})` : ''}</button>`).join('')}</div>
+    <div class="chips">${[['', 'Toda gravedad'], ...GRAV.map(g => [g, g])].map(([v, l]) => `<button type="button" data-act="sso-f" data-k="grav" data-val="${v}" class="${F.grav === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+    ${lista.map(o => { const f = (o.fotos_sso || []).find(x => x.etapa === 'antes');
+      return `<a class="card sso g-${o.gravedad}" href="#/sso/${o.id}">
+        ${f && urls[f.ruta] ? `<img class="mini1" src="${urls[f.ruta]}" alt="">` : ''}
+        <div class="row1"><b>${esc(o.numero)}</b><span class="tag ${o.gravedad === 'Alta' ? 'late' : ''}">${esc(o.gravedad)}</span><span class="dep">${esc(S.areas.get(o.area_id)?.nombre || o.area_id)}</span>
+          ${o.estado === 'Cerrada' ? '<span class="tag ok">Cerrada</span>' : ''}${o.reaperturas ? '<span class="tag">Reabierta</span>' : ''}</div>
+        <div class="act">${esc(o.tipo)}${o.lugar ? ' · ' + esc(o.lugar) : ''}</div>
+        <div class="meta">${esc(o.descripcion.slice(0, 120))}</div>
+        <div class="meta">${fechaHora(o.creado_en)} · ${esc(nombre(o.creado_por))}${o.responsable_id ? ' → ' + esc(nombre(o.responsable_id)) : ''}</div></a>`; }).join('') || '<p class="vacio">No hay observaciones con estos filtros.</p>'}`, { atras: '#/mas' });
+}
+
+S.ssoNueva = null;
+async function vistaSSONueva() {
+  if (!soySSO()) return irA('#/sso');
+  S.ssoNueva ||= { id: uuid(), tipo: '', grav: '', area: '', resp: '', lugar: '', desc: '', fotos: [] };
+  const N = S.ssoNueva;
+  const ths = (await Promise.all(N.fotos.map(async fid => { const f = await fotos.get(fid); return f ? `<div class="th"><img src="${URL.createObjectURL(f.blob)}" alt=""><button type="button" data-act="sso-quitar" data-id="${fid}">✕</button></div>` : ''; }))).join('');
+  const gente = [...S.personas.values()].filter(p => !N.area || p.area_id === N.area).sort((a, b) => a.nombre.localeCompare(b.nombre));
+  marco('Nueva observación SSO', `
+    <h2>Tipo</h2><div class="chips wrap">${TIPOS_SSO.map(t => `<button type="button" data-act="sso-n" data-k="tipo" data-val="${t}" class="${N.tipo === t ? 'on' : ''}">${t}</button>`).join('')}</div>
+    <h2>Gravedad</h2><div class="seg">${GRAV.map(g => `<button type="button" data-act="sso-n" data-k="grav" data-val="${g}" class="${N.grav === g ? 'on' : ''} g-${g}">${g}</button>`).join('')}</div>
+    <label class="lbl">Área responsable<select class="sel" id="sso-area"><option value="">— Elegir —</option>${[...S.areas.values()].map(a => `<option value="${a.id}" ${N.area === a.id ? 'selected' : ''}>${esc(a.nombre)}</option>`).join('')}</select></label>
+    <label class="lbl">Responsable (opcional)<select class="sel" id="sso-resp"><option value="">— Supervisor del área —</option>${gente.map(p => `<option value="${p.id}" ${N.resp === p.id ? 'selected' : ''}>${esc(p.nombre)} ${esc(p.apellido)} · ${esc(p.puesto)}</option>`).join('')}</select></label>
+    <label class="lbl">Lugar o equipo<input class="sel" id="sso-lugar" value="${esc(N.lugar)}" placeholder="Ej.: CT01 celda MT, tracker TR2-015, bodega"></label>
+    <label class="lbl">Descripción<textarea id="sso-desc" rows="3" placeholder="Qué se observó">${esc(N.desc)}</textarea></label>
+    <h2>Fotos <small>(mínimo 1)</small></h2>
+    <div class="fotos">${ths}
+      <label class="add">📷<span>Cámara</span><input type="file" accept="image/*" capture="environment" data-act="sso-foto" hidden></label>
+      <label class="add">🖼<span>Galería</span><input type="file" accept="image/*" multiple data-act="sso-foto" hidden></label></div>
+    <button class="btn primary big" data-act="sso-guardar">Registrar observación</button>
+    <p class="meta">Se avisa al supervisor del área; si la gravedad es alta, también a la jefatura. Estas observaciones no salen en el informe de garantías.</p>`, { atras: '#/sso' });
+}
+function leerSSONueva() {
+  const N = S.ssoNueva; if (!N) return;
+  const v = id => document.getElementById(id)?.value ?? '';
+  N.area = v('sso-area'); N.resp = v('sso-resp'); N.lugar = v('sso-lugar'); N.desc = v('sso-desc');
+}
+async function subirFotosSSO(obsId, ids) {
+  const rutas = [];
+  for (const fid of ids) {
+    const f = await fotos.get(fid), ruta = `sso/${obsId}/${fid}.jpg`;
+    const { error } = await sb.storage.from(BUCKET).upload(ruta, f.blob, { contentType: 'image/jpeg' });
+    if (error && !/exists|Duplicate/i.test(error.message)) throw error;
+    rutas.push(ruta);
+  }
+  return rutas;
+}
+
+S.ssoCierre = null;
+async function vistaSSODetalle(id) {
+  if (esMonitoreo()) return irA('#/tablero');
+  if (!online()) return necesitaRed('Observación SSO');
+  const { data: o, error } = await sb.from('observaciones_sso').select('*, fotos_sso(id,ruta,etapa,subida_por,creado_en)').eq('id', id).maybeSingle();
+  if (error || !o) return marco('Observación SSO', `<p class="err">${esc(error?.message || 'No encontrada o sin permiso para verla')}</p>`, { atras: '#/sso' });
+  const urls = await urlsFirmadas((o.fotos_sso || []).map(f => f.ruta));
+  const gal = etapa => (o.fotos_sso || []).filter(f => f.etapa === etapa).map(f => urls[f.ruta] ? `<a href="${urls[f.ruta]}" target="_blank" rel="noopener"><img src="${urls[f.ruta]}" alt=""></a>` : '').join('');
+  const puedeCerrar = o.estado === 'Abierta' && (soySSO() || o.responsable_id === S.yo.id || (esGestor() && o.area_id === S.yo.area_id) || esJefatura() && o.area_id === S.yo.area_id);
+  if (!S.ssoCierre || S.ssoCierre.id !== id) S.ssoCierre = { id, obs: '', fotos: [] };
+  const C = S.ssoCierre;
+  const ths = (await Promise.all(C.fotos.map(async fid => { const f = await fotos.get(fid); return f ? `<div class="th"><img src="${URL.createObjectURL(f.blob)}" alt=""><button type="button" data-act="sso-cquitar" data-id="${fid}">✕</button></div>` : ''; }))).join('');
+  marco(o.numero, `
+    <div class="row1"><span class="tag ${o.gravedad === 'Alta' ? 'late' : ''}">Gravedad ${esc(o.gravedad)}</span><span class="tag ${o.estado === 'Cerrada' ? 'ok' : ''}">${esc(o.estado)}</span>
+      <span class="dep">${esc(S.areas.get(o.area_id)?.nombre || o.area_id)}</span>${o.reaperturas ? `<span class="tag">Reabierta ${o.reaperturas}×</span>` : ''}</div>
+    <p class="act">${esc(o.tipo)}${o.lugar ? ' · ' + esc(o.lugar) : ''}</p>
+    <p>${esc(o.descripcion)}</p>
+    <p class="meta">Registrada ${fechaHora(o.creado_en)} por ${esc(nombre(o.creado_por))}${o.responsable_id ? ` · Responsable: ${esc(nombre(o.responsable_id))}` : ''}</p>
+    <h2>Fotos de la observación</h2><div class="galeria">${gal('antes') || '<p class="meta">Sin fotos</p>'}</div>
+    ${o.cierre_observaciones ? `<h2>${o.estado === 'Cerrada' ? 'Corrección' : 'Historial'}</h2><p>${esc(o.cierre_observaciones)}</p>` : ''}
+    ${o.estado === 'Cerrada' ? `<p class="meta">Cerrada ${fechaHora(o.cerrado_en)} por ${esc(nombre(o.cerrado_por))}</p>` : ''}
+    ${gal('despues') ? `<h2>Fotos de la corrección</h2><div class="galeria">${gal('despues')}</div>` : ''}
+    ${puedeCerrar ? `<h2>Cerrar observación</h2>
+      <label class="lbl">¿Qué se corrigió?<textarea id="sso-cobs" rows="3" placeholder="Acción tomada">${esc(C.obs)}</textarea></label>
+      <div class="fotos">${ths}
+        <label class="add">📷<span>Cámara</span><input type="file" accept="image/*" capture="environment" data-act="sso-cfoto" hidden></label>
+        <label class="add">🖼<span>Galería</span><input type="file" accept="image/*" multiple data-act="sso-cfoto" hidden></label></div>
+      <button class="btn primary big" data-act="sso-cerrar" data-id="${o.id}">Cerrar con evidencia</button>` : ''}
+    ${o.estado === 'Cerrada' && soySSO() ? `<details class="bloque"><summary>↩ Reabrir (la corrección no quedó bien)</summary>
+      <label class="lbl">Motivo<textarea id="sso-motivo" rows="2"></textarea></label>
+      <button class="btn danger" data-act="sso-reabrir" data-id="${o.id}">Reabrir</button></details>` : ''}`, { atras: '#/sso' });
+}
+
+// Informe SSO (Excel / PDF) del periodo del Tablero
+async function datosInformeSSO() {
+  const R = { ...rangoPeriodo() };
+  if (R.desde === R.hasta) { const d = new Date(R.desde + 'T12:00:00Z'), w = (d.getUTCDay() + 6) % 7; R.desde = iso(new Date(d - w * 864e5)); R.hasta = iso(new Date(d - w * 864e5 + 6 * 864e5)); }
+  const { data, error } = await sb.from('observaciones_sso').select('*, fotos_sso(ruta,etapa)')
+    .gte('creado_en', `${R.desde}T06:00:00Z`).lt('creado_en', `${new Date(Date.parse(R.hasta) + 864e5).toISOString().slice(0, 10)}T06:00:00Z`)
+    .order('creado_en');
+  if (error) throw error;
+  return { R, L: data.filter(o => enArea(o.area_id)) };
+}
+async function informeSSOExcel() {
+  const { R, L } = await datosInformeSSO();
+  await cargarScript('./vendor/exceljs.min.js');
+  const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Observaciones SSO', { views: [{ state: 'frozen', ySplit: 3 }] });
+  ws.columns = [14, 16, 18, 10, 16, 22, 50, 22, 11, 18, 40, 18].map(w => ({ width: w }));
+  ws.getCell('A1').value = `Observaciones de Seguridad y Salud Ocupacional – PFV Horus III · ${R.titulo}${S.filtroArea ? ' · ' + (S.areas.get(S.filtroArea)?.nombre || '') : ''}`;
+  ws.getCell('A1').font = { bold: true, size: 13, color: { argb: 'FF1F3A5F' } };
+  ws.getCell('A2').value = `Uso interno · ${L.length} observaciones · abiertas ${L.filter(o => o.estado === 'Abierta').length} · cerradas ${L.filter(o => o.estado === 'Cerrada').length}`;
+  const h = ws.getRow(3); h.values = ['Número', 'Fecha', 'Tipo', 'Gravedad', 'Área', 'Lugar / equipo', 'Descripción', 'Registró', 'Estado', 'Cerrada', 'Corrección', 'Cerró'];
+  h.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F3A5F' } }; c.alignment = { wrapText: true }; });
+  for (const o of L) {
+    const r = ws.addRow([o.numero, new Date(o.creado_en), o.tipo, o.gravedad, S.areas.get(o.area_id)?.nombre || o.area_id, o.lugar || '', o.descripcion, nombre(o.creado_por),
+      o.estado, o.cerrado_en ? new Date(o.cerrado_en) : '', o.cierre_observaciones || '', o.cerrado_por ? nombre(o.cerrado_por) : '']);
+    r.alignment = { wrapText: true, vertical: 'top' }; r.getCell(2).numFmt = 'dd/mm/yyyy hh:mm'; r.getCell(10).numFmt = 'dd/mm/yyyy hh:mm';
+    if (o.gravedad === 'Alta') r.getCell(4).font = { bold: true, color: { argb: 'FFC00000' } };
+  }
+  ws.autoFilter = `A3:L${3 + L.length}`;
+  descargarBlob(new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Observaciones SSO ${R.desde} a ${R.hasta}.xlsx`);
+  registrarDescarga('informe_sso_excel', `${R.desde}..${R.hasta}`);
+}
+async function informeSSOPDF(btn) {
+  const { R, L } = await datosInformeSSO();
+  await cargarScript('./vendor/jspdf.umd.min.js'); await cargarScript('./vendor/jspdf.plugin.autotable.min.js');
+  const { jsPDF } = window.jspdf; const doc = new jsPDF({ unit: 'mm', format: 'letter' });
+  const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
+  const enc = () => { doc.setFillColor(217, 217, 217); doc.rect(0, 0, W, 12, 'F'); doc.setFontSize(9); doc.setTextColor(51, 63, 80);
+    doc.text(`Observaciones SSO · PFV Horus III · ${R.titulo}`, 10, 7.8); doc.text('Uso interno', W - 10, 7.8, { align: 'right' }); };
+  enc();
+  doc.setFontSize(14); doc.setTextColor(31, 58, 95); doc.setFont('helvetica', 'bold'); doc.text('Informe de Seguridad y Salud Ocupacional', 10, 22);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
+  doc.text(`Periodo: ${R.titulo}${S.filtroArea ? ' · Área: ' + (S.areas.get(S.filtroArea)?.nombre || '') : ''}   ·   ${L.length} observaciones   ·   Abiertas ${L.filter(o => o.estado === 'Abierta').length}   ·   Cerradas ${L.filter(o => o.estado === 'Cerrada').length}`, 10, 29);
+  doc.autoTable({ startY: 33, margin: { top: 16, left: 8, right: 8 }, theme: 'grid', head: [['Número', 'Fecha', 'Tipo', 'Grav.', 'Área', 'Lugar', 'Estado']],
+    body: L.map(o => [o.numero, fechaHora(o.creado_en), o.tipo, o.gravedad, S.areas.get(o.area_id)?.nombre || '', o.lugar || '', o.estado]),
+    styles: { fontSize: 7.5, cellPadding: 1.3 }, headStyles: { fillColor: [31, 58, 95] }, didDrawPage: enc });
+  const rutas = L.flatMap(o => (o.fotos_sso || []).map(f => f.ruta));
+  const urls = await urlsFirmadas(rutas);
+  let i = 0;
+  for (const o of L) {
+    i++; if (btn) btn.textContent = `Armando PDF… ${i}/${L.length}`;
+    doc.addPage(); enc();
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(31, 58, 95);
+    doc.text(`${o.numero} · ${o.tipo} · Gravedad ${o.gravedad}`, 10, 22);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(40);
+    const lin = doc.splitTextToSize(`Área: ${S.areas.get(o.area_id)?.nombre || ''}   Lugar: ${o.lugar || '—'}   Registró: ${nombre(o.creado_por)} (${fechaHora(o.creado_en)})\n${o.descripcion}\n\nEstado: ${o.estado}${o.cerrado_en ? ' · cerrada ' + fechaHora(o.cerrado_en) + ' por ' + nombre(o.cerrado_por) : ''}${o.cierre_observaciones ? '\nCorrección: ' + o.cierre_observaciones : ''}`, W - 20);
+    doc.text(lin, 10, 29);
+    let y = 32 + lin.length * 4.5;
+    for (const etapa of ['antes', 'despues']) {
+      const fs = (o.fotos_sso || []).filter(f => f.etapa === etapa).slice(0, 3); if (!fs.length) continue;
+      doc.setFont('helvetica', 'bold'); doc.text(etapa === 'antes' ? 'Observación' : 'Corrección', 10, y + 4); doc.setFont('helvetica', 'normal');
+      let x = 10; const w = (W - 30) / 3, hh = w * 0.75;
+      for (const f of fs) { try { const d = await imagenDataURL(urls[f.ruta]); doc.addImage(d, 'JPEG', x, y + 6, w, hh); } catch { /* foto no disponible */ } x += w + 5; }
+      y += hh + 12; if (y > H - 60) break;
+    }
+  }
+  descargarBlob(doc.output('blob'), `Informe SSO ${R.desde} a ${R.hasta}.pdf`);
+  registrarDescarga('informe_sso_pdf', `${R.desde}..${R.hasta}`);
+}
+
+document.addEventListener('click', async ev => {
+  const a = ev.target.closest('[data-act^="sso-"]'); if (!a || a.tagName === 'INPUT') return;
+  const act = a.dataset.act;
+  if (act === 'sso-f') { S.ssoFiltro[a.dataset.k] = a.dataset.val; return render(); }
+  if (act === 'sso-n') { leerSSONueva(); S.ssoNueva[a.dataset.k] = a.dataset.val; return render(); }
+  if (act === 'sso-quitar') { leerSSONueva(); S.ssoNueva.fotos = S.ssoNueva.fotos.filter(f => f !== a.dataset.id); await fotos.del(a.dataset.id); return render(); }
+  if (act === 'sso-cquitar') { S.ssoCierre.obs = document.getElementById('sso-cobs')?.value || ''; S.ssoCierre.fotos = S.ssoCierre.fotos.filter(f => f !== a.dataset.id); await fotos.del(a.dataset.id); return render(); }
+  if (!online()) return toast('Necesita conexión', 'error');
+  if (act === 'sso-guardar') {
+    leerSSONueva(); const N = S.ssoNueva;
+    if (!N.tipo || !N.grav) return toast('Elija tipo y gravedad', 'error');
+    if (!N.area) return toast('Elija el área responsable', 'error');
+    if (!N.desc.trim()) return toast('Describa la observación', 'error');
+    if (!N.fotos.length) return toast('Agregue al menos 1 foto', 'error');
+    a.disabled = true; a.textContent = 'Guardando…';
+    try {
+      const rutas = await subirFotosSSO(N.id, N.fotos);
+      const { error } = await sb.rpc('sso_crear', { p_id: N.id, p_tipo: N.tipo, p_gravedad: N.grav, p_area: N.area, p_responsable: N.resp || null,
+        p_lugar: N.lugar, p_equipo: null, p_descripcion: N.desc, p_fotos: rutas });
+      if (error) throw error;
+      for (const fid of N.fotos) await fotos.del(fid);
+      const id = N.id; S.ssoNueva = null; toast('Observación registrada y notificada', 'ok'); return irA(`#/sso/${id}`);
+    } catch (e) { a.disabled = false; a.textContent = 'Registrar observación'; return toast(e.message || String(e), 'error'); }
+  }
+  if (act === 'sso-cerrar') {
+    const C = S.ssoCierre; C.obs = document.getElementById('sso-cobs').value;
+    if (!C.obs.trim()) return toast('Describa la corrección', 'error');
+    if (!C.fotos.length) return toast('Agregue al menos 1 foto de la corrección', 'error');
+    a.disabled = true; a.textContent = 'Cerrando…';
+    try {
+      const rutas = await subirFotosSSO(a.dataset.id, C.fotos);
+      const { error } = await sb.rpc('sso_cerrar', { p_id: a.dataset.id, p_observaciones: C.obs, p_fotos: rutas });
+      if (error) throw error;
+      for (const fid of C.fotos) await fotos.del(fid);
+      S.ssoCierre = null; toast('Observación cerrada', 'ok'); return render();
+    } catch (e) { a.disabled = false; a.textContent = 'Cerrar con evidencia'; return toast(e.message || String(e), 'error'); }
+  }
+  if (act === 'sso-reabrir') {
+    const m = document.getElementById('sso-motivo').value.trim(); if (!m) return toast('Indique el motivo', 'error');
+    const { error } = await sb.rpc('sso_reabrir', { p_id: a.dataset.id, p_motivo: m });
+    if (error) return toast(error.message, 'error');
+    toast('Observación reabierta', 'ok'); return render();
+  }
+  if (act === 'sso-xlsx' || act === 'sso-pdf') {
+    const t = a.textContent; a.disabled = true; a.textContent = 'Generando…';
+    try { act === 'sso-xlsx' ? await informeSSOExcel() : await informeSSOPDF(a); } catch (e) { toast(e.message || String(e), 'error'); }
+    a.disabled = false; a.textContent = t;
+  }
+});
+document.addEventListener('change', async ev => {
+  const el = ev.target;
+  if (el.id === 'sso-area') { leerSSONueva(); S.ssoNueva.resp = ''; return render(); }
+  if (el.dataset?.act === 'sso-foto' || el.dataset?.act === 'sso-cfoto') {
+    const lista = el.dataset.act === 'sso-foto' ? (leerSSONueva(), S.ssoNueva.fotos) : (S.ssoCierre.obs = document.getElementById('sso-cobs')?.value || '', S.ssoCierre.fotos);
+    for (const file of el.files) { const blob = await comprimir(file); const fid = uuid(); await fotos.put({ id: fid, blob, tomada_en: new Date().toISOString() }); lista.push(fid); }
+    render();
+  }
+});
+const registrarDescarga = (tipo, detalle) => sb.rpc('registrar_descarga', { p_tipo: tipo, p_detalle: detalle }).then(() => {}, () => {});
 
 // ------------------------------------------------------------------ EVIDENCIA ADICIONAL Y REACTIVAR
 document.addEventListener('change', async ev => {
@@ -1486,7 +1750,7 @@ document.addEventListener('click', async ev => {
 S.filtroArea = '';
 const enArea = area => !S.filtroArea || area === S.filtroArea;
 function chipsArea() {
-  if (!esJefatura() || !S.areas.size) return '';
+  if (!veTodasAreas() || !S.areas.size) return '';
   const orden = ['MANTO', 'LAB', 'OPER', 'CAMPO', 'SSO', 'DOC'];
   const as = [...S.areas.values()].sort((a, b) => orden.indexOf(a.id) - orden.indexOf(b.id));
   return `<div class="chips area"><button type="button" data-act="filtro-area" data-val="" class="${!S.filtroArea ? 'on' : ''}">Todas las áreas</button>${as.map(a => `<button type="button" data-act="filtro-area" data-val="${a.id}" class="${S.filtroArea === a.id ? 'on' : ''}">${esc(a.nombre)}</button>`).join('')}</div>`;
@@ -1692,7 +1956,7 @@ async function vistaEjecutadas() {
   const gestor = esGestor();
   const filtros = `<div class="filtros">
     <label>Desde<select data-fej="desde">${opSem(F.desde)}</select></label><label>Hasta<select data-fej="hasta">${opSem(F.hasta)}</select></label>
-    ${gestor ? `<label>Departamento<select data-fej="area"><option value="">Todos</option>${[...S.areas.values()].filter(a => esJefatura() || a.id === S.yo.area_id).map(a => `<option value="${a.id}" ${F.area === a.id ? 'selected' : ''}>${esc(a.nombre)}</option>`).join('')}</select></label>` : ''}
+    ${gestor || veTodasAreas() ? `<label>Departamento<select data-fej="area"><option value="">Todos</option>${[...S.areas.values()].filter(a => esJefatura() || a.id === S.yo.area_id).map(a => `<option value="${a.id}" ${F.area === a.id ? 'selected' : ''}>${esc(a.nombre)}</option>`).join('')}</select></label>` : ''}
     <label>Matriz<select data-fej="matriz"><option value="">Todas</option>${[...S.matrices.keys()].filter(c => !c.includes('.')).map(c => `<option value="${c}" ${F.matriz === c ? 'selected' : ''}>${c} ${esc(nombreMatriz(c))}</option>`).join('')}</select></label>
     <label>Resultado<select data-fej="res"><option value="">Todos</option>${['OK', 'No OK', 'N/A'].map(r => `<option ${F.res === r ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
     ${gestor ? `<label>Persona<select data-fej="persona"><option value="">Todas</option>${[...S.personas.values()].sort((a, b) => a.nombre.localeCompare(b.nombre)).map(p => `<option value="${p.id}" ${F.persona === p.id ? 'selected' : ''}>${esc(p.nombre)} ${esc(p.apellido)}</option>`).join('')}</select></label>` : ''}
@@ -1818,8 +2082,9 @@ function irA(h) { if (location.hash === h) render(); else location.hash = h; }
 function render() {
   if (!S.yo) return;
   if (S.yo.debe_cambiar && online()) return vistaCrearContrasena();
-  const h = location.hash || (esJefatura() ? '#/tablero' : '#/semana');
+  const h = location.hash || (esJefatura() || esMonitoreo() ? '#/tablero' : '#/semana');
   const [, ruta, arg] = h.split('/');
+  if (esMonitoreo() && !['tablero', 'ejecutadas', 'ejecucion', 'informe', 'mas', 'avisos'].includes(ruta)) return irA('#/tablero');
   if (!['tarea', 'corregir'].includes(ruta)) { if (S.borrador && !S.borrador.correccion && ruta !== 'tarea') S.borrador = S.borrador; }
   if (ruta === 'visita') return vistaVisita(decodeURIComponent(arg));
   if (ruta === 'tarea') return vistaTarea(arg);
@@ -1829,6 +2094,8 @@ function render() {
   if (ruta === 'avisos') return vistaAvisos();
   if (ruta === 'mas') return vistaMas();
   if (ruta === 'tablero') return vistaTablero();
+  if (ruta === 'sso') return arg ? vistaSSODetalle(arg) : vistaSSO();
+  if (ruta === 'sso-nueva') return vistaSSONueva();
   if (ruta === 'usuarios') return vistaUsuarios();
   if (ruta === 'usuario') return vistaUsuario(arg);
   if (ruta === 'tareas-area') return vistaTareasArea();

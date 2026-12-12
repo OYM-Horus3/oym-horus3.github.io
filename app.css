@@ -218,3 +218,10 @@ details.bloque summary { cursor: pointer; font-weight: 700; color: var(--azul); 
 .chkline { display: flex; gap: 10px; align-items: center; margin: 10px 0 14px; font-size: .9rem; }
 .chkline input { width: 22px; height: 22px; }
 .lbl input.sel, .lbl select.sel { margin-top: 4px; }
+
+/* ---------- 0.12: SSO y Monitoreo ---------- */
+.card.sso { position: relative; }
+.card.sso .mini1 { float: right; width: 64px; height: 64px; object-fit: cover; border-radius: 6px; margin-left: 8px; }
+.card.g-Alta { border-left-color: #b3261e; } .card.g-Media { border-left-color: var(--amarillo); } .card.g-Baja { border-left-color: #1e9e55; }
+.seg button.g-Alta.on { background: #b3261e; border-color: #b3261e; } .seg button.g-Media.on { background: #b77900; border-color: #b77900; } .seg button.g-Baja.on { background: #1e7d46; border-color: #1e7d46; }
+.chips.wrap { flex-wrap: wrap; overflow: visible; }
