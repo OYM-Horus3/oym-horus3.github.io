@@ -1524,7 +1524,7 @@ async function vistaScadaNuevo() {
     if (error) return marco('Nuevo correctivo', `<p class="err">${esc(error.message)}</p>`, { atras: '#/correctivos' });
     S.tiposFalla = data.map(x => x.nombre);
   }
-  S.scN ||= { eqs: [], q: '', tipoEq: '', tipo: '', otro: '', alarma: '', inicio: aLocalGT(Date.now()), prio: 'Media', area: 'MANTO', desc: '', agrupar: null, fotos: [] };
+  S.scN ||= { eqs: [], q: '', tipoEq: '', tipo: '', otro: '', alarma: '', inicio: aLocalGT(Date.now()), prio: 'Media', area: 'MANTO', resp: '', desc: '', agrupar: null, fotos: [] };
   const N = S.scN;
   const agrupar = N.agrupar ?? (N.tipo === 'Falla de comunicación');
   const abiertos = S.correctivos.filter(c => c.estado !== 'Cerrado' && equiposCorr(c).some(q => N.eqs.includes(q.id)));
@@ -1547,13 +1547,16 @@ async function vistaScadaNuevo() {
     <label class="lbl">Inicio de la falla<input type="datetime-local" class="sel" id="sc-inicio" value="${N.inicio}"></label>
     <h2>Prioridad</h2><div class="seg">${['Baja', 'Media', 'Alta'].map(g => `<button type="button" data-act="sc-prio" data-val="${g}" class="${N.prio === g ? 'on' : ''} g-${g}">${g}</button>`).join('')}</div>
     <label class="lbl">Área responsable<select class="sel" id="sc-area">${[...S.areas.values()].filter(a => !['SSO', 'DOC'].includes(a.id)).map(a => `<option value="${a.id}" ${N.area === a.id ? 'selected' : ''}>${esc(a.nombre)}</option>`).join('')}</select></label>
+    <label class="lbl">Responsable del correctivo <small>(opcional)</small><select class="sel" id="sc-resp"><option value="">— Sin asignar (lo asigna el supervisor) —</option>
+      ${['jefatura', 'supervisor', 'tecnico'].map(r => { const g = [...S.personas.values()].filter(p => p.area_id === N.area && p.rol === r).sort((a, b) => a.nombre.localeCompare(b.nombre));
+        return g.length ? `<optgroup label="${ROLES[r]}">${g.map(p => `<option value="${p.id}" ${N.resp === p.id ? 'selected' : ''}>${esc(p.nombre)} ${esc(p.apellido)} · ${esc(p.puesto)}</option>`).join('')}</optgroup>` : ''; }).join('')}</select></label>
     <label class="lbl">Descripción<textarea id="sc-desc" rows="3" placeholder="Qué muestra el SCADA, desde cuándo, qué se intentó">${esc(N.desc)}</textarea></label>
     <h2>Captura del SCADA <small>(mínimo 1)</small></h2>
     <div class="fotos">${ths}
       <label class="add">📷<span>Cámara</span><input type="file" accept="image/*" capture="environment" data-act="sc-foto" hidden></label>
       <label class="add">🖼<span>Galería</span><input type="file" accept="image/*" multiple data-act="sc-foto" hidden></label></div>
     <button class="btn primary big" data-act="sc-guardar">Crear correctivo${N.eqs.length > 1 && !agrupar ? 's' : ''}</button>
-    <p class="meta">Se avisa al supervisor del área; si la prioridad es Alta, también a la jefatura del área y a la jefatura de Operación. No sale en el informe de garantías.</p>`, { atras: '#/correctivos' });
+    <p class="meta">Se avisa al supervisor del área y al responsable elegido; si la prioridad es Alta, también a la jefatura del área y a la jefatura de Operación. No sale en el informe de garantías.</p>`, { atras: '#/correctivos' });
 }
 function htmlEquiposSC() {
   const N = S.scN, q = N.q.trim().toLowerCase();
@@ -1567,7 +1570,9 @@ function leerScN() {
   const N = S.scN; if (!N) return; const v = id => document.getElementById(id);
   if (v('sc-alarma')) N.alarma = v('sc-alarma').value;
   if (v('sc-inicio')) N.inicio = v('sc-inicio').value;
+  const cambioArea = v('sc-area') && N.area !== v('sc-area').value;
   if (v('sc-area')) N.area = v('sc-area').value;
+  N.resp = cambioArea ? '' : (v('sc-resp')?.value ?? N.resp);
   if (v('sc-desc')) N.desc = v('sc-desc').value;
   if (v('sc-otro')) N.otro = v('sc-otro').value;
 }
@@ -1647,6 +1652,7 @@ async function informeScadaPDF(btn) {
   registrarDescarga('informe_scada_pdf', `${R.desde}..${R.hasta}`);
 }
 
+document.addEventListener('change', ev => { if (ev.target.id === 'sc-area' && S.scN) { leerScN(); render(); } });
 document.addEventListener('input', ev => {
   if (ev.target.id !== 'sc-buscar' || !S.scN) return;
   S.scN.q = ev.target.value; document.getElementById('sc-res').innerHTML = htmlEquiposSC();
@@ -1675,7 +1681,7 @@ document.addEventListener('click', async ev => {
     try {
       const rutas = await subirCapturas(N.fotos, `scada-${uuid().slice(0, 8)}`);
       const { data, error } = await sb.rpc('scada_crear', { p_equipos: N.eqs, p_agrupar: agrupar, p_tipo: tipo, p_alarma: N.alarma, p_inicio: deLocalGT(N.inicio),
-        p_prioridad: N.prio, p_area: N.area, p_descripcion: N.desc, p_fotos: rutas });
+        p_prioridad: N.prio, p_area: N.area, p_descripcion: N.desc, p_fotos: rutas, p_responsable: N.resp || null });
       if (error) throw error;
       for (const fid of N.fotos) await fotos.del(fid);
       S.scN = null; S.tiposFalla = null;
