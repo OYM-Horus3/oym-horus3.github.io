@@ -170,7 +170,7 @@ function visibleParaMi(p) {
   if (!t.id || t.cubierta_por) return false;
   if (p.asignado_a === S.yo.id) return true;
   if (p.asignado_a) return false;
-  if (S.yo.es_admin) return true;
+  if (S.yo.es_admin || soySupOp()) return true;   // administración y Sup. Operación ven las tareas sin asignar de todas las áreas
   if (t.area_id === S.yo.area_id) return t.asignacion === 'libre' || esGestor();
   return false;
 }
@@ -311,11 +311,18 @@ function tarjeta(g) {
 }
 
 function vistaSemana() {
-  const gs = grupos();
+  const todos = grupos();
+  // Si en Mi semana hay tareas de más de un área, se puede elegir cuál ver
+  const orden = ['MANTO', 'LAB', 'OPER', 'CAMPO', 'SSO', 'DOC'];
+  const areasSem = [...new Set(todos.map(g => g.tarea.area_id || '_sin'))].sort((x, y) => orden.indexOf(x) - orden.indexOf(y));
+  if (S.filtroArea && !areasSem.includes(S.filtroArea)) S.filtroArea = '';
+  const chips = areasSem.length > 1 ? `<div class="chips area"><button type="button" data-act="filtro-area" data-val="" class="${!S.filtroArea ? 'on' : ''}">Todas (${todos.length})</button>${areasSem.map(id => `<button type="button" data-act="filtro-area" data-val="${id}" class="${S.filtroArea === id ? 'on' : ''}">${esc(id !== '_sin' ? (S.areas.get(id)?.nombre || id) : 'Sin área')} (${todos.filter(g => (g.tarea.area_id || '_sin') === id).length})</button>`).join('')}</div>` : '';
+  const gs = todos.filter(g => !S.filtroArea || (g.tarea.area_id || '_sin') === S.filtroArea);
   const pend = gs.filter(g => g.hechas < g.total), hechas = gs.filter(g => g.hechas === g.total);
   const vacio = !gs.length ? `<p class="vacio">No hay tareas para usted esta semana.${esGestor() ? '<br>Si la semana no se ha generado, la jefatura puede generarla.' : ''}</p>` : '';
   marco(`Hola, ${S.yo.nombre}`, `
     ${avisoPush()}
+    ${chips}
     ${vacio}
     ${pend.length ? `<h2>Por hacer (${pend.length})</h2>${pend.map(tarjeta).join('')}` : ''}
     ${hechas.length ? `<details class="hechas"><summary>Ejecutadas (${hechas.length})</summary>${hechas.map(tarjeta).join('')}</details>` : ''}
@@ -338,7 +345,7 @@ function vistaVisita(key) {
     <input class="buscar" type="search" placeholder="Buscar equipo (ej. Inv 1.05, TR1-020)" value="${esc(filtro)}" data-act="filtro-visita">
     <div class="lista">${filas.map(({ p, e }) => `
       <a class="item ${p.estado === 'Ejecutada' ? 'done' : ''}" href="#/tarea/${p.id}">
-        <b>${esc(e?.codigo || '—')}</b><span>${esc(e?.ubicacion_id || e?.grupo || '')}</span>
+        <b>${esc(e?.codigo || '—')}${e?.revisar_desde && p.estado !== 'Ejecutada' ? ' <span class="tag late" title="' + esc(e.revisar_motivo || '') + '">⚠ Revisar</span>' : ''}</b><span>${esc(e?.ubicacion_id || e?.grupo || '')}</span>
         <span class="tag ${p.estado === 'Ejecutada' ? 'ok' : p.estado === 'Atrasada' ? 'late' : ''}">${esc(p._local ? 'Por sincronizar' : p.estado)}</span></a>`).join('')}
     </div>`, { atras: '#/semana' });
 }
@@ -396,6 +403,7 @@ async function vistaTarea(id) {
   const respArea = t.area_id && S.areas.get(t.area_id);
   const jefeArea = respArea ? (respArea.supervisor_id || respArea.jefatura_id) : null;
   marco(t.codigo + (e ? ' · ' + e.codigo : ''), `
+    ${e?.revisar_desde && p.estado !== 'Ejecutada' ? `<p class="aviso">⚠ Equipo con falla repetida (${esc(e.revisar_motivo || '')}). Revíselo con atención en este mantenimiento y anote lo encontrado en observaciones.</p>` : ''}
     ${rutaBloque(t)}
     <p class="act">${esc(t.actividad)}</p>
     <p class="meta">Departamento: ${etiquetaDepto(t)}${jefeArea && S.personas.get(jefeArea) ? ` · Responsable del área: ${esc(nombre(jefeArea))}` : ''}</p>
@@ -534,7 +542,7 @@ async function enviarCorreccion() {
 function vistaAvisos() {
   marco('Avisos', S.avisos.length ? S.avisos.map(a => `
     <div class="card ${a.leida ? 'done' : ''}" data-act="leer-aviso" data-id="${a.id}">
-      <div class="row1"><b>${esc({ asignada: 'Tarea asignada', rechazada: 'Registro rechazado', por_aprobar: 'Por aprobar', correctivo: 'Correctivo' }[a.tipo] || a.tipo)}</b><span class="meta">${fechaHora(a.creada_en)}</span></div>
+      <div class="row1"><b>${esc({ asignada: 'Tarea asignada', rechazada: 'Registro rechazado', por_aprobar: 'Por aprobar', correctivo: 'Correctivo', resumen: 'Resumen del día', sso: 'Seguridad SSO' }[a.tipo] || a.tipo)}</b><span class="meta">${fechaHora(a.creada_en)}</span></div>
       <div class="act">${esc(a.mensaje)}</div></div>`).join('') : '<p class="vacio">No tiene avisos.</p>');
 }
 
@@ -1012,10 +1020,12 @@ async function vistaTablero() {
     <div class="periodo"><button class="ic" data-act="per-mover" data-val="-1">‹</button><b>${esc(R.titulo)}</b><button class="ic" data-act="per-mover" data-val="1">›</button></div>${chipsArea()}`;
   if (!online()) return marco('Tablero', cab + '<p class="vacio">El tablero necesita conexión a internet.</p>');
   marco('Tablero', cab + '<div class="cargando">Calculando indicadores…</div>');
-  const { data: T, error } = await sb.rpc('tablero', { p_desde: R.desde, p_hasta: R.hasta, p_area: S.filtroArea || null });
+  const [{ data: T, error }, { data: CF }] = await Promise.all([
+    sb.rpc('tablero', { p_desde: R.desde, p_hasta: R.hasta, p_area: S.filtroArea || null }),
+    sb.rpc('confiabilidad', { p_desde: R.desde, p_hasta: R.hasta, p_area: S.filtroArea || null })]);
   if ((location.hash || (esJefatura() ? '#/tablero' : '#/semana')) !== '#/tablero') return;
   if (error) return marco('Tablero', cab + `<p class="err">${esc(error.message)}</p>`);
-  S._tablero = T; T.area = S.filtroArea ? (S.areas.get(S.filtroArea)?.nombre || S.filtroArea) : '';
+  S._tablero = T; if (T) T.conf = CF || null; T.area = S.filtroArea ? (S.areas.get(S.filtroArea)?.nombre || S.filtroArea) : '';
   const C = T.cumplimiento, K = T.correctivos;
   const porAprobar = T.aprobaciones.reduce((a, x) => a + x.registros, 0);
   const tile = (v, l, cls = '') => `<div class="tile ${cls}"><b>${v}</b><span>${l}</span></div>`;
@@ -1059,6 +1069,7 @@ async function vistaTablero() {
     ${T.sso.por_area.map(x => `<div class="hbar"><span class="l">${esc(x.area)}</span><span class="b"><i class="${x.abiertas ? 'med' : 'ok'}" style="width:${100 * (x.total - x.abiertas) / x.total}%"></i></span><b>${x.total - x.abiertas}/${x.total}</b></div>`).join('')}
     <div class="acciones"><button class="btn" data-act="sso-xlsx">📄 Informe SSO (Excel)</button><button class="btn" data-act="sso-pdf">📄 Informe SSO (PDF)</button></div>` : ''}
 
+    ${T.conf ? htmlConfiabilidad(T.conf, tile) : ''}
     ${T.scada ? `<h2>Fallas SCADA</h2>
     <div class="tiles">${tile(T.scada.abiertas, 'Abiertas', T.scada.abiertas ? 'med' : '')}${tile(T.scada.cerradas, 'Cerradas')}${tile(T.scada.horas_fuera, 'Horas fuera (equipo·h)', T.scada.horas_fuera ? 'bad' : '')}</div>
     <p class="meta">${T.scada.total} correctivos · ${T.scada.equipos} equipos afectados · ${T.scada.remotas} resueltos en remoto${Object.keys(T.scada.por_tipo).length ? ' · ' + Object.entries(T.scada.por_tipo).map(([k, v]) => `${esc(k)} ${v}`).join(' · ') : ''}</p>
@@ -1136,6 +1147,15 @@ async function tableroExcel() {
     tabla(['Concepto', 'Cantidad'], [['Correctivos', T.scada.total], ['Abiertos', T.scada.abiertas], ['Cerrados', T.scada.cerradas], ['Resueltos en remoto', T.scada.remotas],
       ['Equipos afectados', T.scada.equipos], ['Horas fuera de servicio (equipo·h)', T.scada.horas_fuera], ...Object.entries(T.scada.por_tipo).map(([k, v]) => [`Tipo: ${k}`, v])]);
     tabla(['Equipo', 'Tipo', 'Fallas', 'Horas fuera'], T.scada.top_equipos.map(e => [e.equipo, e.tipo, e.fallas, e.horas]));
+  }
+  if (T.conf) {
+    const F = T.conf;
+    seccion('10. Confiabilidad (paros y disparos)');
+    tabla(['Concepto', 'Valor'], [['Horas del periodo', F.horas_periodo], ['Fallas (paros/disparos)', F.fallas], ['Equipos afectados', F.equipos_afectados],
+      ['Horas fuera de servicio (equipo·h)', F.horas_fuera], ['MTTR (h)', F.mttr ?? '—']]);
+    tabla(['Tipo de equipo', 'Equipos', 'Fallas', 'Horas fuera', 'Disponibilidad %', 'MTTR h', 'MTBF h'], F.por_tipo.map(x => [x.tipo, x.equipos, x.fallas, x.horas_fuera, x.disponibilidad, x.mttr ?? '—', x.mtbf ?? '—']));
+    tabla(['Equipo', 'Tipo', 'Fallas', 'Horas fuera', 'Disponibilidad %', 'MTTR h', 'MTBF h'], F.equipos.map(x => [x.equipo, x.tipo, x.fallas, x.horas_fuera, x.disponibilidad, x.mttr ?? '—', x.mtbf ?? '—']));
+    if (F.por_revisar.length) tabla(['Equipo a revisar en su próximo preventivo', 'Tipo', 'Motivo'], F.por_revisar.map(x => [x.equipo, x.tipo, x.motivo]));
   }
   seccion('7. Aprobaciones pendientes'); tabla(['Aprobador', 'Registros', 'Días promedio', 'Días máximo'], T.aprobaciones.map(a => [a.aprobador, a.registros, a.dias_prom, a.dias_max]));
   ws.addRow([]); ws.addRow(['Cada tarea de la semana pesa igual; las de varios equipos o repeticiones cuentan en proporción a lo hecho. Las tareas incluidas en una visita de checklist se cuentan con la visita.']).font = { italic: true, size: 9 };
@@ -1529,6 +1549,17 @@ document.addEventListener('input', ev => {
   if (ev.target.id !== 'adm-buscar') return;
   clearTimeout(S._admT); S._admT = setTimeout(() => { S.admFiltro = ev.target.value; const pos = ev.target.selectionStart; render(); setTimeout(() => { const i = document.getElementById('adm-buscar'); if (i) { i.focus(); i.setSelectionRange(pos, pos); } }, 50); }, 400);
 });
+
+// ------------------------------------------------------------------ CONFIABILIDAD (0.16)
+function htmlConfiabilidad(F, tile) {
+  const disp = F.por_tipo.length ? F.por_tipo.map(x => `${esc(x.tipo)} ${x.disponibilidad}%`).join(' · ') : '—';
+  return `<h2>Confiabilidad <small>(paros y disparos del SCADA)</small></h2>
+    <div class="tiles">${tile(F.fallas, 'Fallas')}${tile(F.mttr != null ? F.mttr + ' h' : '—', 'MTTR (reparación)')}${tile(F.horas_fuera, 'Horas fuera (equipo·h)', F.horas_fuera ? 'bad' : '')}${tile(F.equipos_afectados, 'Equipos afectados')}</div>
+    <p class="meta">Disponibilidad: ${disp}. Periodo de ${F.horas_periodo} h. MTBF = horas en servicio ÷ fallas.</p>
+    ${F.por_tipo.length ? `<table class="tabla t2"><tr><th>Tipo</th><th>Equipos</th><th>Fallas</th><th>Horas fuera</th><th>Disponib.</th><th>MTTR</th><th>MTBF</th></tr>${F.por_tipo.map(x => `<tr><td>${esc(x.tipo)}</td><td>${x.equipos}</td><td>${x.fallas}</td><td>${x.horas_fuera}</td><td>${x.disponibilidad}%</td><td>${x.mttr ?? '—'} h</td><td>${x.mtbf ?? '—'} h</td></tr>`).join('')}</table>` : '<p class="meta">Sin paros ni disparos en el periodo.</p>'}
+    ${F.equipos.length ? `<table class="tabla t2"><tr><th>Equipo</th><th>Fallas</th><th>Horas fuera</th><th>Disponib.</th><th>MTTR</th><th>MTBF</th></tr>${F.equipos.map(x => `<tr><td>${esc(x.equipo)}</td><td>${x.fallas}</td><td>${x.horas_fuera}</td><td>${x.disponibilidad}%</td><td>${x.mttr ?? '—'} h</td><td>${x.mtbf ?? '—'} h</td></tr>`).join('')}</table>` : ''}
+    ${F.por_revisar.length ? `<p class="aviso">⚠ Equipos marcados para revisar en su próximo preventivo (falla repetida): ${F.por_revisar.map(x => `<b>${esc(x.equipo)}</b> (${esc(x.motivo || '')})`).join(', ')}</p>` : ''}`;
+}
 
 // ------------------------------------------------------------------ ÓRDENES DE TRABAJO (0.14)
 const soySupOp = () => S.yo?.rol === 'supervisor' && S.yo?.area_id === 'OPER';
@@ -2246,7 +2277,7 @@ document.addEventListener('click', async ev => {
 
 // ------------------------------------------------------------------ FILTRO POR ÁREA (jefaturas)
 S.filtroArea = '';
-const enArea = area => !S.filtroArea || area === S.filtroArea;
+const enArea = area => !S.filtroArea || area === S.filtroArea || (S.filtroArea === '_sin' && !area);
 function chipsArea() {
   if (!veTodasAreas() || !S.areas.size) return '';
   const orden = ['MANTO', 'LAB', 'OPER', 'CAMPO', 'SSO', 'DOC'];
