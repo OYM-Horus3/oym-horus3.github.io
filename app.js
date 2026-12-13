@@ -61,7 +61,7 @@ async function descargar() {
       .eq('persona_id', yo.id).eq('estado_aprob', 'Rechazada'),
     sb.from('notificaciones').select('*').order('creada_en', { ascending: false }).limit(50),
     sb.from('personas').select('id,codigo,nombre,apellido,puesto,rol,area_id,activo').eq('activo', true).order('nombre'),
-    sb.from('correctivos').select('*').order('abierto_en', { ascending: false }).limit(300),
+    sb.from('correctivos').select('*, correctivo_equipos(equipo_id)').order('abierto_en', { ascending: false }).limit(300),
     sb.from('ejecuciones').select('id', { count: 'exact', head: true }).eq('estado_aprob', 'Pendiente').neq('persona_id', yo.id),
     sb.from('matrices').select('codigo,nombre').order('orden'),
     sb.from('areas').select('id,nombre,jefatura_id,supervisor_id'),
@@ -523,7 +523,7 @@ function vistaAvisos() {
 
 function vistaMas() {
   marco('Más', `
-    <div class="card"><b>${esc(S.yo.nombre)} ${esc(S.yo.apellido)}</b><div class="meta">${esc(S.yo.puesto)} · ${esc(ROLES[S.yo.rol] || S.yo.rol)}${esMonitoreo() ? '' : ' · ' + esc(S.areas.get(S.yo.area_id)?.nombre || S.yo.area_id)}${S.yo.es_admin ? ' · Administrador' : ''}${S.yo.es_sso ? ' · SSO' : ''}</div></div>
+    <div class="card"><b>${esc(S.yo.nombre)} ${esc(S.yo.apellido)}</b><div class="meta">${esc(S.yo.puesto)} · ${esc(ROLES[S.yo.rol] || S.yo.rol)}${esMonitoreo() ? '' : ' · ' + esc(S.areas.get(S.yo.area_id)?.nombre || S.yo.area_id)}${S.yo.es_admin ? ' · Administrador' : ''}${S.yo.es_sso ? ' · SSO' : ''}${S.yo.es_scada ? ' · Operador SCADA' : ''}</div></div>
     ${{ granted: '<p class="aviso ok">🔔 Notificaciones activadas en este celular</p>', denied: '<p class="aviso late">Notificaciones bloqueadas. Actívelas en Ajustes del teléfono → Aplicaciones → O&M Horus III (o Chrome) → Notificaciones.</p>', no: '' }[pushEstado()] ?? '<button class="btn primary" data-act="activar-push">Activar notificaciones</button>'}
     ${esGestor() || esMonitoreo() ? '<a class="btn primary" href="#/informe">📄 Informe semanal para garantías</a>' : ''}
     <a class="btn" href="#/ejecutadas">✅ Actividades ejecutadas</a>
@@ -542,7 +542,8 @@ const nombre = id => { const p = S.personas.get(id); return p ? `${p.nombre} ${p
 const gestionaArea = area => S.yo.es_admin || (esGestor() && area === S.yo.area_id) || (!area && S.yo.rol === 'jefatura' && S.yo.area_id === 'MANTO');
 function misCorrectivos() {
   if (!S.yo) return [];
-  return S.correctivos.filter(c => esGestor() ? gestionaArea(c.area_id) || c.responsable_id === S.yo.id : c.responsable_id === S.yo.id);
+  return S.correctivos.filter(c => (esGestor() && gestionaArea(c.area_id)) || c.responsable_id === S.yo.id
+    || c.abierto_por === S.yo.id || (soyScada() && c.origen === 'scada'));
 }
 const necesitaRed = titulo => { marco(titulo, '<p class="vacio">Esta pantalla necesita conexión a internet.</p>'); };
 async function urlsFirmadas(rutas) {
@@ -735,13 +736,13 @@ function vistaCorrectivos() {
   const ord = { Alta: 0, Media: 1, Baja: 2 };
   lista.sort((a, b) => ord[a.prioridad] - ord[b.prioridad] || b.abierto_en.localeCompare(a.abierto_en));
   const cuenta = e => todos.filter(c => c.estado === e).length;
-  marco('Correctivos', `${chipsArea()}
+  marco('Correctivos', `${puedoReportar() ? '<a class="btn primary" href="#/correctivo-nuevo">➕ Nuevo correctivo (SCADA)</a>' : ''}${chipsArea()}
     <div class="seg filtro">${['Abierto', 'En proceso', 'Cerrado'].map(e => `<button type="button" data-act="filtro-corr" data-val="${e}" class="${est === e ? 'on' : ''}">${e} (${cuenta(e)})</button>`).join('')}</div>
     ${lista.length ? lista.map(c => {
-      const q = c.equipo_id ? S.equipos.get(c.equipo_id) : null;
+      const eqs = etiquetaEquipos(c);
       return `<a class="card pr-${c.prioridad}" href="#/correctivo/${c.id}">
-        <div class="row1"><b>${esc(c.numero)}</b>${q ? `<span>${esc(q.codigo)}</span>` : ''}<span class="tag ${c.prioridad === 'Alta' ? 'late' : ''}">${esc(c.prioridad)}</span></div>
-        <div class="act">${esc(c.descripcion)}</div>
+        <div class="row1"><b>${esc(c.numero)}</b>${eqs ? `<span>${esc(eqs)}</span>` : ''}<span class="tag ${c.prioridad === 'Alta' ? 'late' : ''}">${esc(c.prioridad)}</span>${c.origen === 'scada' ? '<span class="tag">SCADA</span>' : ''}${c.resuelto_remoto ? '<span class="tag ok">Remoto</span>' : ''}</div>
+        <div class="act">${c.tipo_falla ? esc(c.tipo_falla) + ' · ' : ''}${esc(c.descripcion)}</div>
         <div class="meta">${fechaHora(c.abierto_en)} · ${c.responsable_id ? esc(nombre(c.responsable_id)) : 'Sin responsable'}</div></a>`;
     }).join('') : '<p class="vacio">No hay correctivos en este estado.</p>'}`);
 }
@@ -761,10 +762,12 @@ async function vistaCorrectivo(id) {
   if (!S.borrador || S.borrador.correctivo !== id) S.borrador = { correctivo: id, fotos: [], observaciones: '' };
   const ths = (await Promise.all(S.borrador.fotos.map(async fid => { const f = await fotos.get(fid); return f ? `<div class="th"><img src="${URL.createObjectURL(f.blob)}" alt=""><button type="button" data-act="quitar-foto" data-id="${fid}">✕</button></div>` : ''; }))).join('');
   const gente = [...S.personas.values()].filter(p => S.yo.es_admin || !c.area_id || p.area_id === c.area_id);
+  const remoto = await htmlResolverRemoto(c);
   marco(c.numero, `
-    <div class="row1"><span class="tag">${esc(c.estado)}</span><span class="tag ${c.prioridad === 'Alta' ? 'late' : ''}">Prioridad ${esc(c.prioridad)}</span>${q ? `<b>${esc(q.codigo)}</b>` : ''}</div>
+    <div class="row1"><span class="tag">${esc(c.estado)}</span><span class="tag ${c.prioridad === 'Alta' ? 'late' : ''}">Prioridad ${esc(c.prioridad)}</span>${c.origen !== 'scada' && q ? `<b>${esc(q.codigo)}</b>` : ''}</div>
     <p class="act">${esc(c.descripcion)}</p>
     <p class="meta">Abierto ${fechaHora(c.abierto_en)} por ${esc(nombre(c.abierto_por))}${c.cerrado_en ? ` · Cerrado ${fechaHora(c.cerrado_en)}` : ''}</p>
+    ${htmlScadaDetalle(c)}
     ${c.origen_ejecucion_id && esGestor() ? `<a href="#/ejecucion/${c.origen_ejecucion_id}">Ver registro de origen</a>` : ''}
     ${c.cierre_observaciones ? `<p><b>Cierre:</b> ${esc(c.cierre_observaciones)}</p>` : ''}
     <div class="galeria">${evid.map(v => urls[v.ruta] ? `<a href="${urls[v.ruta]}" target="_blank" rel="noopener"><img src="${urls[v.ruta]}" alt=""></a>` : '').join('')}</div>
@@ -778,8 +781,10 @@ async function vistaCorrectivo(id) {
     ${puedeCerrar ? `
       <h2>Cerrar correctivo</h2>
       <label class="lbl">Trabajo realizado<textarea data-campo="observaciones" rows="3" placeholder="Qué se hizo, repuestos usados…">${esc(S.borrador.observaciones)}</textarea></label>
+      ${c.origen === 'scada' ? `<label class="lbl">Hora de restablecimiento del equipo<input type="datetime-local" class="sel" id="corr-rest" value="${S.borrador.rest || aLocalGT(Date.now())}"></label>` : ''}
       <div class="fotos">${ths}<label class="add">📷<span>Foto de cierre</span><input type="file" accept="image/*" capture="environment" data-act="foto" hidden></label></div>
       <button class="btn primary big" data-act="cerrar-corr" data-id="${c.id}">Cerrar correctivo</button>` : ''}
+    ${remoto}
   `, { atras: '#/correctivos' });
 }
 
@@ -806,10 +811,12 @@ async function cerrarCorrectivo(id) {
       lat: f.gps?.lat ?? null, lon: f.gps?.lon ?? null, subida_por: S.yo.id }, { onConflict: 'id', ignoreDuplicates: true });
     if (e2) return toast(e2.message, 'error');
   }
-  const { error } = await sb.rpc('cerrar_correctivo', { p_id: id, p_obs: B.observaciones });
+  const cc = S.correctivos.find(x => x.id === id), rest = document.getElementById('corr-rest')?.value;
+  if (cc?.origen === 'scada' && !rest) return toast('Indique la hora de restablecimiento', 'error');
+  const { error } = await sb.rpc('cerrar_correctivo', { p_id: id, p_obs: B.observaciones, ...(cc?.origen === 'scada' ? { p_restablecido: deLocalGT(rest) } : {}) });
   if (error) return toast(error.message, 'error');
   for (const fid of B.fotos) await fotos.del(fid);
-  Object.assign(S.correctivos.find(x => x.id === id), { estado: 'Cerrado', cierre_observaciones: B.observaciones, cerrado_en: new Date().toISOString() });
+  Object.assign(S.correctivos.find(x => x.id === id), { estado: 'Cerrado', cierre_observaciones: B.observaciones, cerrado_en: new Date().toISOString(), ...(cc?.origen === 'scada' ? { restablecido_en: deLocalGT(rest) } : {}) });
   S.borrador = null; await guardarCache();
   toast('Correctivo cerrado', 'ok'); irA('#/correctivos');
 }
@@ -910,7 +917,8 @@ document.addEventListener('click', async ev => {
     const n = S.avisos.find(x => x.id === a.dataset.id);
     if (n && !n.leida) { n.leida = true; sb.from('notificaciones').update({ leida: true }).eq('id', n.id).then(() => {}); guardarCache(); }
     if (n?.enlace?.startsWith('/semana')) return irA('#/semana');
-    if (n?.enlace?.startsWith('/sso') || n?.enlace?.startsWith('/ejecucion')) return irA('#' + n.enlace);
+    if (n?.enlace?.startsWith('/sso') || n?.enlace?.startsWith('/ejecucion') || n?.enlace?.startsWith('/correctivo/')) return irA('#' + n.enlace);
+    if (n?.enlace?.startsWith('/correctivos/')) return irA('#/correctivo/' + n.enlace.split('/')[2]);
     if (n?.tipo === 'rechazada') return irA('#/rechazados');
     render();
   }
@@ -1038,6 +1046,12 @@ async function vistaTablero() {
     ${T.sso.por_area.map(x => `<div class="hbar"><span class="l">${esc(x.area)}</span><span class="b"><i class="${x.abiertas ? 'med' : 'ok'}" style="width:${100 * (x.total - x.abiertas) / x.total}%"></i></span><b>${x.total - x.abiertas}/${x.total}</b></div>`).join('')}
     <div class="acciones"><button class="btn" data-act="sso-xlsx">📄 Informe SSO (Excel)</button><button class="btn" data-act="sso-pdf">📄 Informe SSO (PDF)</button></div>` : ''}
 
+    ${T.scada ? `<h2>Fallas SCADA</h2>
+    <div class="tiles">${tile(T.scada.abiertas, 'Abiertas', T.scada.abiertas ? 'med' : '')}${tile(T.scada.cerradas, 'Cerradas')}${tile(T.scada.horas_fuera, 'Horas fuera (equipo·h)', T.scada.horas_fuera ? 'bad' : '')}</div>
+    <p class="meta">${T.scada.total} correctivos · ${T.scada.equipos} equipos afectados · ${T.scada.remotas} resueltos en remoto${Object.keys(T.scada.por_tipo).length ? ' · ' + Object.entries(T.scada.por_tipo).map(([k, v]) => `${esc(k)} ${v}`).join(' · ') : ''}</p>
+    ${T.scada.top_equipos.length ? `<table class="tabla t2"><tr><th>Equipo</th><th>Tipo</th><th>Fallas</th><th>Horas</th></tr>${T.scada.top_equipos.map(e => `<tr><td>${esc(e.equipo)}</td><td>${esc(e.tipo)}</td><td>${e.fallas}</td><td>${e.horas}</td></tr>`).join('')}</table>` : ''}
+    <div class="acciones"><button class="btn" data-act="sc-xlsx">📄 Informe fallas SCADA (Excel)</button><button class="btn" data-act="sc-pdf">📄 Informe fallas SCADA (PDF)</button></div>` : ''}
+
     <p class="pie">Calculado ${fechaHora(T.generado)}. Cada tarea de la semana pesa igual; las que tienen varios equipos o repeticiones cuentan en proporción a lo hecho. Las tareas incluidas en una visita de checklist se cuentan con la visita.</p>
     <a class="btn" href="#/informe">📄 Informe semanal para garantías</a>
     <button class="btn" data-act="per-csv">⬇ Descargar indicadores en Excel</button>`);
@@ -1103,6 +1117,12 @@ async function tableroExcel() {
     tabla(['Concepto', 'Cantidad'], [['Abiertas', T.sso.abiertas], ['Altas abiertas', T.sso.altas_abiertas], ['Cerradas', T.sso.cerradas], ['Días promedio de cierre', T.sso.dias_cierre],
       ...Object.entries(T.sso.por_tipo).map(([k, v]) => [`Tipo: ${k}`, v]), ...Object.entries(T.sso.por_gravedad).map(([k, v]) => [`Gravedad: ${k}`, v]),
       ...T.sso.por_area.map(x => [`Área: ${x.area} (abiertas ${x.abiertas})`, x.total])]);
+  }
+  if (T.scada) {
+    seccion('9. Fallas SCADA');
+    tabla(['Concepto', 'Cantidad'], [['Correctivos', T.scada.total], ['Abiertos', T.scada.abiertas], ['Cerrados', T.scada.cerradas], ['Resueltos en remoto', T.scada.remotas],
+      ['Equipos afectados', T.scada.equipos], ['Horas fuera de servicio (equipo·h)', T.scada.horas_fuera], ...Object.entries(T.scada.por_tipo).map(([k, v]) => [`Tipo: ${k}`, v])]);
+    tabla(['Equipo', 'Tipo', 'Fallas', 'Horas fuera'], T.scada.top_equipos.map(e => [e.equipo, e.tipo, e.fallas, e.horas]));
   }
   seccion('7. Aprobaciones pendientes'); tabla(['Aprobador', 'Registros', 'Días promedio', 'Días máximo'], T.aprobaciones.map(a => [a.aprobador, a.registros, a.dias_prom, a.dias_max]));
   ws.addRow([]); ws.addRow(['Cada tarea de la semana pesa igual; las de varios equipos o repeticiones cuentan en proporción a lo hecho. Las tareas incluidas en una visita de checklist se cuentan con la visita.']).font = { italic: true, size: 9 };
@@ -1362,7 +1382,7 @@ async function vistaUsuarios() {
   const vis = L.filter(u => !q || `${u.nombre} ${u.apellido} ${u.puesto} ${u.correo} ${u.area_id}`.toLowerCase().includes(q));
   const fila = u => `<a class="card ${u.activo ? '' : 'baja'}" href="#/usuario/${u.id}">
       <div class="row1"><b>${esc(u.nombre)} ${esc(u.apellido)}</b><span class="dep">${u.rol === 'monitoreo' ? 'Monitoreo' + (u.monitoreo_area ? ' · ' + esc(S.areas.get(u.monitoreo_area)?.nombre || '') : '') : esc(S.areas.get(u.area_id)?.nombre || u.area_id)}</span>
-        ${u.es_admin ? '<span class="tag">Admin</span>' : ''}${u.es_sso ? '<span class="tag">SSO</span>' : ''}${u.acceso_hasta ? `<span class="tag ${u.acceso_hasta < new Date().toISOString().slice(0, 10) ? 'late' : ''}">Hasta ${u.acceso_hasta.split('-').reverse().join('/')}</span>` : ''}${!u.activo ? '<span class="tag late">De baja</span>' : !u.tiene_cuenta ? '<span class="tag late">Sin cuenta</span>' : u.debe_cambiar ? '<span class="tag">Contraseña inicial</span>' : ''}</div>
+        ${u.es_admin ? '<span class="tag">Admin</span>' : ''}${u.es_sso ? '<span class="tag">SSO</span>' : ''}${u.es_scada ? '<span class="tag">SCADA</span>' : ''}${u.acceso_hasta ? `<span class="tag ${u.acceso_hasta < new Date().toISOString().slice(0, 10) ? 'late' : ''}">Hasta ${u.acceso_hasta.split('-').reverse().join('/')}</span>` : ''}${!u.activo ? '<span class="tag late">De baja</span>' : !u.tiene_cuenta ? '<span class="tag late">Sin cuenta</span>' : u.debe_cambiar ? '<span class="tag">Contraseña inicial</span>' : ''}</div>
       <div class="meta">${esc(u.puesto)} · ${ROLES[u.rol] || u.rol} · ${esc(u.correo || 'sin correo')}</div>
       <div class="meta">${u.ultimo_acceso ? 'Último acceso ' + fechaHora(u.ultimo_acceso) : 'Nunca ha entrado'}</div></a>`;
   marco('Usuarios', `
@@ -1394,6 +1414,7 @@ function vistaUsuario(id) {
       <div id="u-extra" class="${u.rol === 'monitoreo' ? 'oculto' : ''}">
       <label class="chkline"><input type="checkbox" name="admin" ${u.es_admin ? 'checked' : ''} ${yoMismo ? 'disabled' : ''}> Administrador (usuarios, contraseñas y áreas de tareas)</label>
       <label class="chkline"><input type="checkbox" name="sso" ${u.es_sso ? 'checked' : ''}> SSO (registra observaciones de seguridad en toda la planta)</label>
+      <label class="chkline"><input type="checkbox" name="scada" ${u.es_scada ? 'checked' : ''}> Operador SCADA (reporta correctivos desde el SCADA y los resuelve en remoto)</label>
       </div>
       <button class="btn primary big" type="submit">${nuevo ? 'Crear usuario' : 'Guardar cambios'}</button>
     </form>
@@ -1409,7 +1430,7 @@ function vistaUsuario(id) {
     ev.preventDefault();
     const f = ev.target, b = f.querySelector('button[type=submit]');
     const datos = { p_nombre: f.nombre.value.trim(), p_apellido: f.apellido.value.trim(), p_puesto: f.puesto.value.trim(), p_rol: f.rol.value,
-      p_area: f.area.value, p_correo: f.correo.value.trim(), p_admin: yoMismo ? true : f.admin.checked, p_sso: f.sso.checked,
+      p_area: f.area.value, p_correo: f.correo.value.trim(), p_admin: yoMismo ? true : f.admin.checked, p_sso: f.sso.checked, p_scada: f.scada.checked,
       p_monitoreo_area: f.monarea.value || null, p_acceso_hasta: f.hasta.value || null };
     b.disabled = true;
     const { error } = nuevo ? await sb.rpc('admin_crear_usuario', datos) : await sb.rpc('admin_actualizar_usuario', { p_id: u.id, ...datos });
@@ -1478,6 +1499,239 @@ document.addEventListener('input', ev => {
   if (ev.target.id !== 'adm-buscar') return;
   clearTimeout(S._admT); S._admT = setTimeout(() => { S.admFiltro = ev.target.value; const pos = ev.target.selectionStart; render(); setTimeout(() => { const i = document.getElementById('adm-buscar'); if (i) { i.focus(); i.setSelectionRange(pos, pos); } }, 50); }, 400);
 });
+
+// ------------------------------------------------------------------ CORRECTIVOS DESDE EL SCADA (0.13)
+const soyScada = () => !!(S.yo?.es_scada || S.yo?.es_admin);
+const puedoReportar = () => !!S.yo && (soyScada() || ['supervisor', 'jefatura'].includes(S.yo.rol));
+const equiposCorr = c => {
+  const ids = (c.correctivo_equipos || []).map(x => x.equipo_id);
+  if (!ids.length && c.equipo_id) ids.push(c.equipo_id);
+  return ids.map(id => S.equipos.get(id)).filter(Boolean);
+};
+const etiquetaEquipos = c => { const q = equiposCorr(c); return q.length > 3 ? `${q.slice(0, 3).map(x => x.codigo).join(', ')} +${q.length - 3}` : q.map(x => x.codigo).join(', '); };
+// datetime-local en hora de Guatemala
+const aLocalGT = d => new Date(new Date(d).getTime() - 6 * 36e5).toISOString().slice(0, 16);
+const deLocalGT = v => v ? new Date(v + ':00-06:00').toISOString() : null;
+const duracion = (a, b) => { const h = (new Date(b || Date.now()) - new Date(a)) / 36e5; return h < 1 ? `${Math.round(h * 60)} min` : h < 48 ? `${h.toFixed(1)} h` : `${(h / 24).toFixed(1)} días`; };
+const TIPOS_EQ = ['Inversor', 'Tracker', 'CT', 'SmartACU', 'Celda MT SET', 'Recloser NOJA', 'Estación meteorológica', 'Transformador SSAA'];
+
+S.scN = null;
+async function vistaScadaNuevo() {
+  if (!puedoReportar()) return irA('#/correctivos');
+  if (!online()) return necesitaRed('Nuevo correctivo');
+  if (!S.tiposFalla) {
+    const { data, error } = await sb.from('tipos_falla').select('nombre').eq('activo', true).order('id');
+    if (error) return marco('Nuevo correctivo', `<p class="err">${esc(error.message)}</p>`, { atras: '#/correctivos' });
+    S.tiposFalla = data.map(x => x.nombre);
+  }
+  S.scN ||= { eqs: [], q: '', tipoEq: '', tipo: '', otro: '', alarma: '', inicio: aLocalGT(Date.now()), prio: 'Media', area: 'MANTO', desc: '', agrupar: null, fotos: [] };
+  const N = S.scN;
+  const agrupar = N.agrupar ?? (N.tipo === 'Falla de comunicación');
+  const abiertos = S.correctivos.filter(c => c.estado !== 'Cerrado' && equiposCorr(c).some(q => N.eqs.includes(q.id)));
+  const ths = (await Promise.all(N.fotos.map(async fid => { const f = await fotos.get(fid); return f ? `<div class="th"><img src="${URL.createObjectURL(f.blob)}" alt=""><button type="button" data-act="sc-quitar" data-id="${fid}">✕</button></div>` : ''; }))).join('');
+  marco('Nuevo correctivo (SCADA)', `
+    <h2>Equipos afectados <small>(${N.eqs.length} elegidos)</small></h2>
+    <div class="chips wrap">${N.eqs.map(id => `<button type="button" class="on" data-act="sc-eq" data-id="${id}">${esc(S.equipos.get(id)?.codigo || '')} ✕</button>`).join('') || '<span class="meta">Busque y toque los equipos</span>'}</div>
+    <input class="sel" id="sc-buscar" placeholder="Buscar equipo (ej. 1.05, TR1-020, NOJA)" value="${esc(N.q)}" autocomplete="off">
+    <div class="chips">${[['', 'Todos'], ...TIPOS_EQ.map(t => [t, t])].map(([v, l]) => `<button type="button" data-act="sc-tipoeq" data-val="${v}" class="${N.tipoEq === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div id="sc-res" class="lista">${htmlEquiposSC()}</div>
+    ${abiertos.length ? `<p class="aviso">⚠ Ya hay correctivos abiertos para estos equipos: ${abiertos.map(c => `<a href="#/correctivo/${c.id}">${esc(c.numero)}</a> (${esc(etiquetaEquipos(c))})`).join(', ')}. Revise que no sea la misma falla.</p>` : ''}
+    <h2>Tipo de falla</h2>
+    <div class="chips wrap">${S.tiposFalla.map(t => `<button type="button" data-act="sc-tipo" data-val="${esc(t)}" class="${N.tipo === t ? 'on' : ''}">${esc(t)}</button>`).join('')}
+      <button type="button" data-act="sc-tipo" data-val="__otro" class="${N.tipo === '__otro' ? 'on' : ''}">➕ Otro…</button></div>
+    ${N.tipo === '__otro' ? `<input class="sel" id="sc-otro" placeholder="Nombre del nuevo tipo de falla" value="${esc(N.otro)}">` : ''}
+    ${N.eqs.length > 1 ? `<h2>¿Cómo se crea?</h2><div class="seg">
+      <button type="button" data-act="sc-agrupar" data-val="1" class="${agrupar ? 'on' : ''}">Un correctivo para los ${N.eqs.length}</button>
+      <button type="button" data-act="sc-agrupar" data-val="0" class="${!agrupar ? 'on' : ''}">Uno por equipo (${N.eqs.length})</button></div>` : ''}
+    <label class="lbl">Código o texto de la alarma (SCADA)<input class="sel" id="sc-alarma" value="${esc(N.alarma)}" placeholder="Ej.: Communication lost, E-2041"></label>
+    <label class="lbl">Inicio de la falla<input type="datetime-local" class="sel" id="sc-inicio" value="${N.inicio}"></label>
+    <h2>Prioridad</h2><div class="seg">${['Baja', 'Media', 'Alta'].map(g => `<button type="button" data-act="sc-prio" data-val="${g}" class="${N.prio === g ? 'on' : ''} g-${g}">${g}</button>`).join('')}</div>
+    <label class="lbl">Área responsable<select class="sel" id="sc-area">${[...S.areas.values()].filter(a => !['SSO', 'DOC'].includes(a.id)).map(a => `<option value="${a.id}" ${N.area === a.id ? 'selected' : ''}>${esc(a.nombre)}</option>`).join('')}</select></label>
+    <label class="lbl">Descripción<textarea id="sc-desc" rows="3" placeholder="Qué muestra el SCADA, desde cuándo, qué se intentó">${esc(N.desc)}</textarea></label>
+    <h2>Captura del SCADA <small>(mínimo 1)</small></h2>
+    <div class="fotos">${ths}
+      <label class="add">📷<span>Cámara</span><input type="file" accept="image/*" capture="environment" data-act="sc-foto" hidden></label>
+      <label class="add">🖼<span>Galería</span><input type="file" accept="image/*" multiple data-act="sc-foto" hidden></label></div>
+    <button class="btn primary big" data-act="sc-guardar">Crear correctivo${N.eqs.length > 1 && !agrupar ? 's' : ''}</button>
+    <p class="meta">Se avisa al supervisor del área; si la prioridad es Alta, también a la jefatura del área y a la jefatura de Operación. No sale en el informe de garantías.</p>`, { atras: '#/correctivos' });
+}
+function htmlEquiposSC() {
+  const N = S.scN, q = N.q.trim().toLowerCase();
+  if (!q && !N.tipoEq) return '<p class="meta">Escriba un código o elija un tipo de equipo.</p>';
+  const lista = [...S.equipos.values()].filter(e => e.activo !== false && (!N.tipoEq || e.tipo === N.tipoEq) && (!q || e.codigo.toLowerCase().includes(q) || (e.ubicacion_id || '').toLowerCase().includes(q)))
+    .sort((a, b) => a.codigo.localeCompare(b.codigo, 'es', { numeric: true }));
+  return lista.slice(0, 80).map(e => `<a class="item ${N.eqs.includes(e.id) ? 'hecho' : ''}" data-act="sc-eq" data-id="${e.id}"><b>${esc(e.codigo)}</b><span>${esc(e.tipo)}${e.ubicacion_id ? ' · ' + esc(e.ubicacion_id) : ''}</span><span class="tag">${N.eqs.includes(e.id) ? '✓ elegido' : 'Elegir'}</span></a>`).join('')
+    + (lista.length > 80 ? `<p class="meta">…y ${lista.length - 80} más; afine la búsqueda.</p>` : '') + (!lista.length ? '<p class="meta">Sin resultados.</p>' : '');
+}
+function leerScN() {
+  const N = S.scN; if (!N) return; const v = id => document.getElementById(id);
+  if (v('sc-alarma')) N.alarma = v('sc-alarma').value;
+  if (v('sc-inicio')) N.inicio = v('sc-inicio').value;
+  if (v('sc-area')) N.area = v('sc-area').value;
+  if (v('sc-desc')) N.desc = v('sc-desc').value;
+  if (v('sc-otro')) N.otro = v('sc-otro').value;
+}
+async function subirCapturas(ids, carpeta) {
+  const rutas = [];
+  for (const fid of ids) {
+    const f = await fotos.get(fid), ruta = `correctivos/${new Date().getUTCFullYear()}/${carpeta}/${fid}.jpg`;
+    const { error } = await sb.storage.from(BUCKET).upload(ruta, f.blob, { contentType: 'image/jpeg' });
+    if (error && !/exists|Duplicate/i.test(error.message)) throw error;
+    rutas.push(ruta);
+  }
+  return rutas;
+}
+
+// Informe de fallas SCADA (Excel / PDF), periodo del Tablero
+async function datosInformeScada() {
+  const R = { ...rangoPeriodo() };
+  if (R.desde === R.hasta) { const d = new Date(R.desde + 'T12:00:00Z'), w = (d.getUTCDay() + 6) % 7; R.desde = iso(new Date(d - w * 864e5)); R.hasta = iso(new Date(d - w * 864e5 + 6 * 864e5)); }
+  const { data, error } = await sb.from('correctivos').select('*, correctivo_equipos(equipo_id), evidencias(ruta,creado_en)').eq('origen', 'scada')
+    .gte('falla_inicio', `${R.desde}T06:00:00Z`).lt('falla_inicio', `${iso(new Date(Date.parse(R.hasta) + 864e5))}T06:00:00Z`).order('falla_inicio');
+  if (error) throw error;
+  const area = esMonitoreo() && S.yo.monitoreo_area ? S.yo.monitoreo_area : S.filtroArea;
+  return { R, L: data.filter(c => c.origen === 'scada' && (!area || c.area_id === area)) };
+}
+const horasFalla = c => (new Date(c.restablecido_en || Date.now()) - new Date(c.falla_inicio)) / 36e5;
+async function informeScadaExcel() {
+  const { R, L } = await datosInformeScada();
+  await cargarScript('./vendor/exceljs.min.js');
+  const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Fallas SCADA', { views: [{ state: 'frozen', ySplit: 3 }] });
+  ws.columns = [13, 30, 22, 18, 16, 16, 10, 12, 10, 14, 45, 45, 20].map(w => ({ width: w }));
+  ws.getCell('A1').value = `Fallas reportadas desde el SCADA – PFV Horus III · ${R.titulo}`; ws.getCell('A1').font = { bold: true, size: 13, color: { argb: 'FF1F3A5F' } };
+  ws.getCell('A2').value = `Uso interno · ${L.length} correctivos · abiertos ${L.filter(c => c.estado !== 'Cerrado').length} · horas fuera de servicio (equipo·h) ${L.reduce((s, c) => s + horasFalla(c) * Math.max(1, equiposCorr(c).length), 0).toFixed(1)}`;
+  const h = ws.getRow(3); h.values = ['Número', 'Equipos', 'Tipo de falla', 'Alarma', 'Inicio', 'Restablecido', 'Horas', 'Prioridad', 'Área', 'Estado', 'Descripción', 'Cierre', 'Reportó'];
+  h.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F3A5F' } }; c.alignment = { wrapText: true }; });
+  for (const c of L) {
+    const r = ws.addRow([c.numero, equiposCorr(c).map(q => q.codigo).join(', '), c.tipo_falla, c.alarma || '', new Date(c.falla_inicio), c.restablecido_en ? new Date(c.restablecido_en) : '',
+      Number(horasFalla(c).toFixed(2)), c.prioridad, S.areas.get(c.area_id)?.nombre || c.area_id, c.resuelto_remoto ? 'Resuelto remoto' : c.estado, c.descripcion, c.cierre_observaciones || '', nombre(c.abierto_por)]);
+    r.alignment = { wrapText: true, vertical: 'top' }; r.getCell(5).numFmt = r.getCell(6).numFmt = 'dd/mm/yyyy hh:mm';
+  }
+  ws.autoFilter = `A3:M${3 + L.length}`;
+  // Resumen por equipo
+  const por = new Map();
+  for (const c of L) for (const q of equiposCorr(c)) { const x = por.get(q.codigo) || { tipo: q.tipo, n: 0, h: 0 }; x.n++; x.h += horasFalla(c); por.set(q.codigo, x); }
+  const w2 = wb.addWorksheet('Por equipo'); w2.columns = [16, 22, 10, 14].map(w => ({ width: w }));
+  w2.addRow(['Equipo', 'Tipo', 'Fallas', 'Horas fuera']).font = { bold: true };
+  [...por.entries()].sort((a, b) => b[1].n - a[1].n || b[1].h - a[1].h).forEach(([k, x]) => w2.addRow([k, x.tipo, x.n, Number(x.h.toFixed(1))]));
+  descargarBlob(new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Fallas SCADA ${R.desde} a ${R.hasta}.xlsx`);
+  registrarDescarga('informe_scada_excel', `${R.desde}..${R.hasta}`);
+}
+async function informeScadaPDF(btn) {
+  const { R, L } = await datosInformeScada();
+  await cargarScript('./vendor/jspdf.umd.min.js'); await cargarScript('./vendor/jspdf.plugin.autotable.min.js');
+  const { jsPDF } = window.jspdf; const doc = new jsPDF({ unit: 'mm', format: 'letter' });
+  const W = doc.internal.pageSize.getWidth();
+  const enc = () => { doc.setFillColor(217, 217, 217); doc.rect(0, 0, W, 12, 'F'); doc.setFontSize(9); doc.setTextColor(51, 63, 80);
+    doc.text(`Fallas SCADA · PFV Horus III · ${R.titulo}`, 10, 7.8); doc.text('Uso interno', W - 10, 7.8, { align: 'right' }); };
+  enc();
+  doc.setFontSize(14); doc.setTextColor(31, 58, 95); doc.setFont('helvetica', 'bold'); doc.text('Informe de fallas reportadas desde el SCADA', 10, 22);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
+  doc.text(`Periodo: ${R.titulo}   ·   ${L.length} correctivos   ·   Abiertos ${L.filter(c => c.estado !== 'Cerrado').length}   ·   Resueltos remoto ${L.filter(c => c.resuelto_remoto).length}`, 10, 29);
+  doc.autoTable({ startY: 33, margin: { top: 16, left: 8, right: 8 }, theme: 'grid', head: [['Número', 'Equipos', 'Tipo de falla', 'Inicio', 'Horas', 'Estado']],
+    body: L.map(c => [c.numero, etiquetaEquipos(c), c.tipo_falla, fechaHora(c.falla_inicio), horasFalla(c).toFixed(1), c.resuelto_remoto ? 'Resuelto remoto' : c.estado]),
+    styles: { fontSize: 7.5, cellPadding: 1.3 }, headStyles: { fillColor: [31, 58, 95] }, didDrawPage: enc });
+  const urls = await urlsFirmadas(L.flatMap(c => (c.evidencias || []).map(v => v.ruta)));
+  let i = 0;
+  for (const c of L) {
+    i++; if (btn) btn.textContent = `Armando PDF… ${i}/${L.length}`;
+    doc.addPage(); enc();
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(31, 58, 95); doc.text(`${c.numero} · ${c.tipo_falla} · Prioridad ${c.prioridad}`, 10, 22);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(40);
+    const lin = doc.splitTextToSize(`Equipos: ${equiposCorr(c).map(q => q.codigo).join(', ')}\nAlarma: ${c.alarma || '—'}   Área: ${S.areas.get(c.area_id)?.nombre || ''}   Reportó: ${nombre(c.abierto_por)}\nInicio: ${fechaHora(c.falla_inicio)}   Restablecido: ${c.restablecido_en ? fechaHora(c.restablecido_en) : 'pendiente'}   Duración: ${duracion(c.falla_inicio, c.restablecido_en)}\n${c.descripcion}${c.cierre_observaciones ? '\nCierre: ' + c.cierre_observaciones : ''}`, W - 20);
+    doc.text(lin, 10, 29);
+    let x = 10; const y = 33 + lin.length * 4.5, w = (W - 30) / 3;
+    for (const v of (c.evidencias || []).slice(0, 6)) { try { doc.addImage(await imagenDataURL(urls[v.ruta]), 'JPEG', x, y + Math.floor((x - 10) / (3 * (w + 5))) * 0, w, w * 0.75); } catch { /* sin foto */ } x += w + 5; if (x > W - 20) break; }
+  }
+  descargarBlob(doc.output('blob'), `Fallas SCADA ${R.desde} a ${R.hasta}.pdf`);
+  registrarDescarga('informe_scada_pdf', `${R.desde}..${R.hasta}`);
+}
+
+document.addEventListener('input', ev => {
+  if (ev.target.id !== 'sc-buscar' || !S.scN) return;
+  S.scN.q = ev.target.value; document.getElementById('sc-res').innerHTML = htmlEquiposSC();
+});
+document.addEventListener('click', async ev => {
+  const a = ev.target.closest('[data-act^="sc-"], [data-act^="rr-"]'); if (!a || a.tagName === 'INPUT') return;
+  const act = a.dataset.act, N = S.scN;
+  if (act === 'sc-eq') { leerScN(); const id = a.dataset.id; N.eqs = N.eqs.includes(id) ? N.eqs.filter(x => x !== id) : [...N.eqs, id]; const y = scrollY; await render(); scrollTo(0, y); return; }
+  if (act === 'sc-tipoeq') { leerScN(); N.tipoEq = a.dataset.val; return render(); }
+  if (act === 'sc-tipo') { leerScN(); N.tipo = a.dataset.val; N.agrupar = null; return render(); }
+  if (act === 'sc-agrupar') { leerScN(); N.agrupar = a.dataset.val === '1'; return render(); }
+  if (act === 'sc-prio') { leerScN(); N.prio = a.dataset.val; return render(); }
+  if (act === 'sc-quitar') { leerScN(); N.fotos = N.fotos.filter(f => f !== a.dataset.id); await fotos.del(a.dataset.id); return render(); }
+  if (act === 'rr-quitar') { leerRR(); S.rr.fotos = S.rr.fotos.filter(f => f !== a.dataset.id); await fotos.del(a.dataset.id); return render(); }
+  if (!online()) return toast('Necesita conexión', 'error');
+  if (act === 'sc-guardar') {
+    leerScN();
+    const tipo = N.tipo === '__otro' ? N.otro.trim() : N.tipo;
+    if (!N.eqs.length) return toast('Elija al menos un equipo', 'error');
+    if (!tipo) return toast('Elija o escriba el tipo de falla', 'error');
+    if (!N.inicio) return toast('Indique el inicio de la falla', 'error');
+    if (!N.desc.trim()) return toast('Describa la falla', 'error');
+    if (!N.fotos.length) return toast('Agregue al menos una captura del SCADA', 'error');
+    const agrupar = N.eqs.length === 1 || (N.agrupar ?? tipo === 'Falla de comunicación');
+    a.disabled = true; a.textContent = 'Guardando…';
+    try {
+      const rutas = await subirCapturas(N.fotos, `scada-${uuid().slice(0, 8)}`);
+      const { data, error } = await sb.rpc('scada_crear', { p_equipos: N.eqs, p_agrupar: agrupar, p_tipo: tipo, p_alarma: N.alarma, p_inicio: deLocalGT(N.inicio),
+        p_prioridad: N.prio, p_area: N.area, p_descripcion: N.desc, p_fotos: rutas });
+      if (error) throw error;
+      for (const fid of N.fotos) await fotos.del(fid);
+      S.scN = null; S.tiposFalla = null;
+      await descargar(); toast(`Creado${data.length > 1 ? 's' : ''}: ${data.join(', ')}`, 'ok'); return irA('#/correctivos');
+    } catch (e) { a.disabled = false; a.textContent = 'Crear correctivo'; return toast(e.message || String(e), 'error'); }
+  }
+  if (act === 'rr-guardar') {
+    leerRR(); const X = S.rr;
+    if (!X.hora) return toast('Indique la hora de restablecimiento', 'error');
+    if (!X.obs.trim()) return toast('Describa cómo se resolvió', 'error');
+    if (!X.fotos.length) return toast('Agregue la captura del SCADA', 'error');
+    a.disabled = true; a.textContent = 'Guardando…';
+    try {
+      const rutas = await subirCapturas(X.fotos, X.id);
+      const { error } = await sb.rpc('scada_resolver_remoto', { p_id: X.id, p_restablecido: deLocalGT(X.hora), p_obs: X.obs, p_fotos: rutas });
+      if (error) throw error;
+      for (const fid of X.fotos) await fotos.del(fid);
+      S.rr = null; await descargar(); toast('Correctivo resuelto en remoto', 'ok'); return irA('#/correctivos');
+    } catch (e) { a.disabled = false; a.textContent = 'Cerrar como resuelto remoto'; return toast(e.message || String(e), 'error'); }
+  }
+  if (act === 'sc-xlsx' || act === 'sc-pdf') {
+    const t = a.textContent; a.disabled = true; a.textContent = 'Generando…';
+    try { act === 'sc-xlsx' ? await informeScadaExcel() : await informeScadaPDF(a); } catch (e) { toast(e.message || String(e), 'error'); }
+    a.disabled = false; a.textContent = t;
+  }
+});
+S.rr = null;
+function leerRR() { const X = S.rr; if (!X) return; const v = id => document.getElementById(id); if (v('rr-hora')) X.hora = v('rr-hora').value; if (v('rr-obs')) X.obs = v('rr-obs').value; }
+document.addEventListener('change', async ev => {
+  const el = ev.target;
+  if (el.dataset?.act !== 'sc-foto' && el.dataset?.act !== 'rr-foto') return;
+  const lista = el.dataset.act === 'sc-foto' ? (leerScN(), S.scN.fotos) : (leerRR(), S.rr.fotos);
+  for (const file of el.files) { const blob = await comprimir(file); const fid = uuid(); await fotos.put({ id: fid, blob, tipo: 'foto', tipoArchivo: 'jpg', tomada_en: new Date().toISOString() }); lista.push(fid); }
+  render();
+});
+function htmlScadaDetalle(c) {
+  if (c.origen !== 'scada') return '';
+  const q = equiposCorr(c);
+  return `<div class="card"><div class="row1"><span class="tag">SCADA</span><b>${esc(c.tipo_falla || '')}</b>${c.resuelto_remoto ? '<span class="tag ok">Resuelto remoto</span>' : ''}</div>
+    <div class="meta">Equipos (${q.length}): ${q.map(x => esc(x.codigo)).join(', ')}</div>
+    ${c.alarma ? `<div class="meta">Alarma: <b>${esc(c.alarma)}</b></div>` : ''}
+    <div class="meta">Inicio: ${fechaHora(c.falla_inicio)} · ${c.restablecido_en ? `Restablecido: ${fechaHora(c.restablecido_en)}` : 'Sin restablecer'} · Duración: <b>${duracion(c.falla_inicio, c.restablecido_en)}</b></div></div>`;
+}
+async function htmlResolverRemoto(c) {
+  if (c.origen !== 'scada' || c.estado === 'Cerrado' || !(soyScada() || gestionaArea(c.area_id))) return '';
+  if (!S.rr || S.rr.id !== c.id) S.rr = { id: c.id, hora: aLocalGT(Date.now()), obs: '', fotos: [] };
+  const X = S.rr;
+  const ths = (await Promise.all(X.fotos.map(async fid => { const f = await fotos.get(fid); return f ? `<div class="th"><img src="${URL.createObjectURL(f.blob)}" alt=""><button type="button" data-act="rr-quitar" data-id="${fid}">✕</button></div>` : ''; }))).join('');
+  return `<details class="bloque" ${(soyScada() && !gestionaArea(c.area_id)) || X.fotos.length || X.obs ? 'open' : ''}><summary>🖥 Resuelto remoto (desde el SCADA)</summary>
+    <label class="lbl">Hora de restablecimiento<input type="datetime-local" class="sel" id="rr-hora" value="${X.hora}"></label>
+    <label class="lbl">¿Cómo se resolvió?<textarea id="rr-obs" rows="2" placeholder="Ej.: se reinició el switch, se rearmó el inversor desde el SCADA">${esc(X.obs)}</textarea></label>
+    <div class="fotos">${ths}
+      <label class="add">📷<span>Cámara</span><input type="file" accept="image/*" capture="environment" data-act="rr-foto" hidden></label>
+      <label class="add">🖼<span>Galería</span><input type="file" accept="image/*" multiple data-act="rr-foto" hidden></label></div>
+    <button class="btn primary" data-act="rr-guardar">Cerrar como resuelto remoto</button></details>`;
+}
 
 // ------------------------------------------------------------------ SEGURIDAD SSO (0.12)
 const TIPOS_SSO = ['Acto inseguro', 'Condición insegura', 'Falta de EPP', 'Buena práctica', 'Otro'];
@@ -2108,6 +2362,7 @@ function render() {
   if (ruta === 'ejecutadas') return vistaEjecutadas();
   if (ruta === 'asignar') return vistaAsignar(decodeURIComponent(arg));
   if (ruta === 'correctivos') return vistaCorrectivos();
+  if (ruta === 'correctivo-nuevo') return vistaScadaNuevo();
   if (ruta === 'correctivo') return vistaCorrectivo(arg);
   return vistaSemana();
 }
