@@ -318,7 +318,7 @@ function vistaVisita(key) {
     <p class="meta">Departamento: ${etiquetaDepto(g.tarea)}</p>
     <div class="barra"><div style="width:${Math.round(100 * g.hechas / g.total)}%"></div></div>
     <p class="meta">${g.hechas} de ${g.total} equipos · ${esc((g.filas[0].frecuencias || []).join(', '))}</p>
-    <input class="buscar" type="search" placeholder="Buscar equipo (ej. 1.05, TR1-020)" value="${esc(filtro)}" data-act="filtro-visita">
+    <input class="buscar" type="search" placeholder="Buscar equipo (ej. Inv 1.05, TR1-020)" value="${esc(filtro)}" data-act="filtro-visita">
     <div class="lista">${filas.map(({ p, e }) => `
       <a class="item ${p.estado === 'Ejecutada' ? 'done' : ''}" href="#/tarea/${p.id}">
         <b>${esc(e?.codigo || '—')}</b><span>${esc(e?.ubicacion_id || e?.grupo || '')}</span>
@@ -1554,7 +1554,7 @@ async function vistaScadaNuevo() {
   marco('Nuevo correctivo (SCADA)', `
     <h2>Equipos afectados <small>(${N.eqs.length} elegidos)</small></h2>
     <div class="chips wrap">${N.eqs.map(id => `<button type="button" class="on" data-act="sc-eq" data-id="${id}">${esc(S.equipos.get(id)?.codigo || '')} ✕</button>`).join('') || '<span class="meta">Busque y toque los equipos</span>'}</div>
-    <input class="sel" id="sc-buscar" placeholder="Buscar equipo (ej. 1.05, TR1-020, NOJA)" value="${esc(N.q)}" autocomplete="off">
+    <input class="sel" id="sc-buscar" placeholder="Buscar equipo (ej. Inv 1.05, TR1-020, NOJA)" value="${esc(N.q)}" autocomplete="off">
     <div class="chips">${[['', 'Todos'], ...TIPOS_EQ.map(t => [t, t])].map(([v, l]) => `<button type="button" data-act="sc-tipoeq" data-val="${v}" class="${N.tipoEq === v ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div id="sc-res" class="lista">${htmlEquiposSC()}</div>
     ${abiertos.length ? `<p class="aviso">⚠ Ya hay correctivos abiertos para estos equipos: ${abiertos.map(c => `<a href="#/correctivo/${c.id}">${esc(c.numero)}</a> (${esc(etiquetaEquipos(c))})`).join(', ')}. Revise que no sea la misma falla.</p>` : ''}
