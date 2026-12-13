@@ -767,6 +767,7 @@ async function vistaCorrectivo(id) {
     <div class="row1"><span class="tag">${esc(c.estado)}</span><span class="tag ${c.prioridad === 'Alta' ? 'late' : ''}">Prioridad ${esc(c.prioridad)}</span>${c.origen !== 'scada' && q ? `<b>${esc(q.codigo)}</b>` : ''}</div>
     <p class="act">${esc(c.descripcion)}</p>
     <p class="meta">Abierto ${fechaHora(c.abierto_en)} por ${esc(nombre(c.abierto_por))}${c.cerrado_en ? ` · Cerrado ${fechaHora(c.cerrado_en)}` : ''}</p>
+    <p class="meta">Responsable: <b>${esc(responsableCorr(c))}</b></p>
     ${htmlScadaDetalle(c)}
     ${c.origen_ejecucion_id && esGestor() ? `<a href="#/ejecucion/${c.origen_ejecucion_id}">Ver registro de origen</a>` : ''}
     ${c.cierre_observaciones ? `<p><b>Cierre:</b> ${esc(c.cierre_observaciones)}</p>` : ''}
@@ -1127,6 +1128,23 @@ async function tableroExcel() {
   seccion('7. Aprobaciones pendientes'); tabla(['Aprobador', 'Registros', 'Días promedio', 'Días máximo'], T.aprobaciones.map(a => [a.aprobador, a.registros, a.dias_prom, a.dias_max]));
   ws.addRow([]); ws.addRow(['Cada tarea de la semana pesa igual; las de varios equipos o repeticiones cuentan en proporción a lo hecho. Las tareas incluidas en una visita de checklist se cuentan con la visita.']).font = { italic: true, size: 9 };
   ws.pageSetup = { paperSize: 1, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
+  // Listado de correctivos del periodo con su responsable
+  let d0 = T.desde, d1 = T.hasta;
+  if (d0 === d1) { const d = new Date(d0 + 'T12:00:00Z'), w = (d.getUTCDay() + 6) % 7; d0 = iso(new Date(d - w * 864e5)); d1 = iso(new Date(d - w * 864e5 + 6 * 864e5)); }
+  const areaC = esMonitoreo() ? (S.yo.monitoreo_area || S.filtroArea) : veTodasAreas() ? S.filtroArea : S.yo.area_id;
+  const fechaGT = t => iso(new Date(Date.parse(t) - 6 * 36e5));
+  const LC = S.correctivos.filter(c => fechaGT(c.abierto_en) >= d0 && fechaGT(c.abierto_en) <= d1 && (!areaC || c.area_id === areaC))
+    .sort((a, b) => a.abierto_en.localeCompare(b.abierto_en));
+  const wl = wb.addWorksheet('Correctivos', { views: [{ state: 'frozen', ySplit: 1 }] });
+  wl.columns = [14, 12, 24, 22, 50, 10, 12, 26, 17, 17].map(w => ({ width: w }));
+  const hl = wl.addRow(['Número', 'Origen', 'Equipos', 'Tipo de falla', 'Descripción', 'Prioridad', 'Estado', 'Responsable', 'Abierto', 'Cerrado']);
+  hl.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: XL.azul } }; c.alignment = { wrapText: true }; });
+  for (const c of LC) {
+    const r = wl.addRow([c.numero, c.origen === 'scada' ? 'SCADA' : 'Preventivo', etiquetaEquipos(c), c.tipo_falla || '', c.descripcion, c.prioridad,
+      c.resuelto_remoto ? 'Resuelto remoto' : c.estado, responsableCorr(c), fechaHora(c.abierto_en), c.cerrado_en ? fechaHora(c.cerrado_en) : '']);
+    r.alignment = { wrapText: true, vertical: 'top' };
+  }
+  if (LC.length) wl.autoFilter = `A1:J${1 + LC.length}`;
   const buf = await wb.xlsx.writeBuffer();
   descargarBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Indicadores Horus III ${T.desde} a ${T.hasta}.xlsx`);
   registrarDescarga('indicadores_excel', `${T.desde}..${T.hasta}`);
@@ -1229,10 +1247,10 @@ async function informeExcel() {
   ws.pageSetup = { paperSize: 1, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '6:6' };
   // Correctivos de la semana
   const wc = wb.addWorksheet('Correctivos');
-  wc.columns = [16, 14, 60, 12, 12, 18, 18].map(w => ({ width: w }));
-  const hc = wc.addRow(['Número', 'Equipo', 'Descripción', 'Prioridad', 'Estado', 'Abierto', 'Cerrado']);
+  wc.columns = [16, 14, 60, 12, 12, 26, 18, 18].map(w => ({ width: w }));
+  const hc = wc.addRow(['Número', 'Equipo', 'Descripción', 'Prioridad', 'Estado', 'Responsable', 'Abierto', 'Cerrado']);
   hc.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: AZUL } }; });
-  I.correctivos.forEach(c => { const r = wc.addRow([c.numero, c.equipo || '', c.descripcion, c.prioridad, c.estado, fechaHora(c.abierto), c.cerrado ? fechaHora(c.cerrado) : '']); r.alignment = { wrapText: true, vertical: 'top' }; });
+  I.correctivos.forEach(c => { const r = wc.addRow([c.numero, c.equipo || '', c.descripcion, c.prioridad, c.estado, corrPorNumero(c.numero) ? responsableCorr(corrPorNumero(c.numero)) : '', fechaHora(c.abierto), c.cerrado ? fechaHora(c.cerrado) : '']); r.alignment = { wrapText: true, vertical: 'top' }; });
   const buf = await wb.xlsx.writeBuffer();
   descargarBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Programa Mant. Preventivo ${E.pestana}.xlsx`);
   registrarDescarga('garantias_excel', E.pestana);
@@ -1291,9 +1309,9 @@ async function informePDF() {
     doc.addPage('letter', 'landscape'); encabezado();
     doc.setFontSize(11); doc.setTextColor(31, 58, 95); doc.setFont('helvetica', 'bold'); doc.text('Avisos correctivos de la semana', 10, 20);
     doc.autoTable({ startY: 24, margin: { top: 16, left: 8, right: 8 }, theme: 'grid',
-      head: [['Número', 'Equipo', 'Descripción', 'Prioridad', 'Estado', 'Abierto', 'Cerrado']],
-      body: I.correctivos.map(c => [c.numero, c.equipo || '', c.descripcion, c.prioridad, c.estado, fechaHora(c.abierto), c.cerrado ? fechaHora(c.cerrado) : '']),
-      styles: { fontSize: 8, cellPadding: 1.5 }, headStyles: { fillColor: [31, 58, 95] }, columnStyles: { 2: { cellWidth: 110 } }, didDrawPage: () => encabezado() });
+      head: [['Número', 'Equipo', 'Descripción', 'Prioridad', 'Estado', 'Responsable', 'Abierto', 'Cerrado']],
+      body: I.correctivos.map(c => [c.numero, c.equipo || '', c.descripcion, c.prioridad, c.estado, corrPorNumero(c.numero) ? responsableCorr(corrPorNumero(c.numero)) : '', fechaHora(c.abierto), c.cerrado ? fechaHora(c.cerrado) : '']),
+      styles: { fontSize: 8, cellPadding: 1.5 }, headStyles: { fillColor: [31, 58, 95] }, columnStyles: { 2: { cellWidth: 90 } }, didDrawPage: () => encabezado() });
   }
   const tot = doc.getNumberOfPages();
   for (let i = 2; i <= tot; i++) { doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120); doc.text(`Página ${i - 1} de ${tot - 1}`, doc.internal.pageSize.getWidth() - 10, doc.internal.pageSize.getHeight() - 5, { align: 'right' }); }
@@ -1508,6 +1526,10 @@ const equiposCorr = c => {
   if (!ids.length && c.equipo_id) ids.push(c.equipo_id);
   return ids.map(id => S.equipos.get(id)).filter(Boolean);
 };
+// Excel guarda la hora tal cual: se pasa a hora de Guatemala
+const fechaXL = t => new Date(Date.parse(t) - 6 * 36e5);
+const responsableCorr = c => c.responsable_id ? nombre(c.responsable_id) : c.cerrado_por ? `${nombre(c.cerrado_por)} (cerró)` : 'Sin asignar';
+const corrPorNumero = n => S.correctivos.find(c => c.numero === n);
 const etiquetaEquipos = c => { const q = equiposCorr(c); return q.length > 3 ? `${q.slice(0, 3).map(x => x.codigo).join(', ')} +${q.length - 3}` : q.map(x => x.codigo).join(', '); };
 // datetime-local en hora de Guatemala
 const aLocalGT = d => new Date(new Date(d).getTime() - 6 * 36e5).toISOString().slice(0, 16);
@@ -1602,17 +1624,17 @@ async function informeScadaExcel() {
   const { R, L } = await datosInformeScada();
   await cargarScript('./vendor/exceljs.min.js');
   const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Fallas SCADA', { views: [{ state: 'frozen', ySplit: 3 }] });
-  ws.columns = [13, 30, 22, 18, 16, 16, 10, 12, 10, 14, 45, 45, 20].map(w => ({ width: w }));
+  ws.columns = [13, 30, 22, 18, 16, 16, 10, 12, 10, 14, 24, 45, 45, 20].map(w => ({ width: w }));
   ws.getCell('A1').value = `Fallas reportadas desde el SCADA – PFV Horus III · ${R.titulo}`; ws.getCell('A1').font = { bold: true, size: 13, color: { argb: 'FF1F3A5F' } };
   ws.getCell('A2').value = `Uso interno · ${L.length} correctivos · abiertos ${L.filter(c => c.estado !== 'Cerrado').length} · horas fuera de servicio (equipo·h) ${L.reduce((s, c) => s + horasFalla(c) * Math.max(1, equiposCorr(c).length), 0).toFixed(1)}`;
-  const h = ws.getRow(3); h.values = ['Número', 'Equipos', 'Tipo de falla', 'Alarma', 'Inicio', 'Restablecido', 'Horas', 'Prioridad', 'Área', 'Estado', 'Descripción', 'Cierre', 'Reportó'];
+  const h = ws.getRow(3); h.values = ['Número', 'Equipos', 'Tipo de falla', 'Alarma', 'Inicio', 'Restablecido', 'Horas', 'Prioridad', 'Área', 'Estado', 'Responsable', 'Descripción', 'Cierre', 'Reportó'];
   h.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F3A5F' } }; c.alignment = { wrapText: true }; });
   for (const c of L) {
-    const r = ws.addRow([c.numero, equiposCorr(c).map(q => q.codigo).join(', '), c.tipo_falla, c.alarma || '', new Date(c.falla_inicio), c.restablecido_en ? new Date(c.restablecido_en) : '',
-      Number(horasFalla(c).toFixed(2)), c.prioridad, S.areas.get(c.area_id)?.nombre || c.area_id, c.resuelto_remoto ? 'Resuelto remoto' : c.estado, c.descripcion, c.cierre_observaciones || '', nombre(c.abierto_por)]);
+    const r = ws.addRow([c.numero, equiposCorr(c).map(q => q.codigo).join(', '), c.tipo_falla, c.alarma || '', fechaXL(c.falla_inicio), c.restablecido_en ? fechaXL(c.restablecido_en) : '',
+      Number(horasFalla(c).toFixed(2)), c.prioridad, S.areas.get(c.area_id)?.nombre || c.area_id, c.resuelto_remoto ? 'Resuelto remoto' : c.estado, responsableCorr(c), c.descripcion, c.cierre_observaciones || '', nombre(c.abierto_por)]);
     r.alignment = { wrapText: true, vertical: 'top' }; r.getCell(5).numFmt = r.getCell(6).numFmt = 'dd/mm/yyyy hh:mm';
   }
-  ws.autoFilter = `A3:M${3 + L.length}`;
+  ws.autoFilter = `A3:N${3 + L.length}`;
   // Resumen por equipo
   const por = new Map();
   for (const c of L) for (const q of equiposCorr(c)) { const x = por.get(q.codigo) || { tipo: q.tipo, n: 0, h: 0 }; x.n++; x.h += horasFalla(c); por.set(q.codigo, x); }
@@ -1633,8 +1655,8 @@ async function informeScadaPDF(btn) {
   doc.setFontSize(14); doc.setTextColor(31, 58, 95); doc.setFont('helvetica', 'bold'); doc.text('Informe de fallas reportadas desde el SCADA', 10, 22);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
   doc.text(`Periodo: ${R.titulo}   ·   ${L.length} correctivos   ·   Abiertos ${L.filter(c => c.estado !== 'Cerrado').length}   ·   Resueltos remoto ${L.filter(c => c.resuelto_remoto).length}`, 10, 29);
-  doc.autoTable({ startY: 33, margin: { top: 16, left: 8, right: 8 }, theme: 'grid', head: [['Número', 'Equipos', 'Tipo de falla', 'Inicio', 'Horas', 'Estado']],
-    body: L.map(c => [c.numero, etiquetaEquipos(c), c.tipo_falla, fechaHora(c.falla_inicio), horasFalla(c).toFixed(1), c.resuelto_remoto ? 'Resuelto remoto' : c.estado]),
+  doc.autoTable({ startY: 33, margin: { top: 16, left: 8, right: 8 }, theme: 'grid', head: [['Número', 'Equipos', 'Tipo de falla', 'Inicio', 'Horas', 'Estado', 'Responsable']],
+    body: L.map(c => [c.numero, etiquetaEquipos(c), c.tipo_falla, fechaHora(c.falla_inicio), horasFalla(c).toFixed(1), c.resuelto_remoto ? 'Resuelto remoto' : c.estado, responsableCorr(c)]),
     styles: { fontSize: 7.5, cellPadding: 1.3 }, headStyles: { fillColor: [31, 58, 95] }, didDrawPage: enc });
   const urls = await urlsFirmadas(L.flatMap(c => (c.evidencias || []).map(v => v.ruta)));
   let i = 0;
@@ -1643,7 +1665,7 @@ async function informeScadaPDF(btn) {
     doc.addPage(); enc();
     doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(31, 58, 95); doc.text(`${c.numero} · ${c.tipo_falla} · Prioridad ${c.prioridad}`, 10, 22);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(40);
-    const lin = doc.splitTextToSize(`Equipos: ${equiposCorr(c).map(q => q.codigo).join(', ')}\nAlarma: ${c.alarma || '—'}   Área: ${S.areas.get(c.area_id)?.nombre || ''}   Reportó: ${nombre(c.abierto_por)}\nInicio: ${fechaHora(c.falla_inicio)}   Restablecido: ${c.restablecido_en ? fechaHora(c.restablecido_en) : 'pendiente'}   Duración: ${duracion(c.falla_inicio, c.restablecido_en)}\n${c.descripcion}${c.cierre_observaciones ? '\nCierre: ' + c.cierre_observaciones : ''}`, W - 20);
+    const lin = doc.splitTextToSize(`Equipos: ${equiposCorr(c).map(q => q.codigo).join(', ')}\nAlarma: ${c.alarma || '—'}   Área: ${S.areas.get(c.area_id)?.nombre || ''}   Reportó: ${nombre(c.abierto_por)}   Responsable: ${responsableCorr(c)}\nInicio: ${fechaHora(c.falla_inicio)}   Restablecido: ${c.restablecido_en ? fechaHora(c.restablecido_en) : 'pendiente'}   Duración: ${duracion(c.falla_inicio, c.restablecido_en)}\n${c.descripcion}${c.cierre_observaciones ? '\nCierre: ' + c.cierre_observaciones : ''}`, W - 20);
     doc.text(lin, 10, 29);
     let x = 10; const y = 33 + lin.length * 4.5, w = (W - 30) / 3;
     for (const v of (c.evidencias || []).slice(0, 6)) { try { doc.addImage(await imagenDataURL(urls[v.ruta]), 'JPEG', x, y + Math.floor((x - 10) / (3 * (w + 5))) * 0, w, w * 0.75); } catch { /* sin foto */ } x += w + 5; if (x > W - 20) break; }
@@ -1861,8 +1883,8 @@ async function informeSSOExcel() {
   const h = ws.getRow(3); h.values = ['Número', 'Fecha', 'Tipo', 'Gravedad', 'Área', 'Lugar / equipo', 'Descripción', 'Registró', 'Estado', 'Cerrada', 'Corrección', 'Cerró'];
   h.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F3A5F' } }; c.alignment = { wrapText: true }; });
   for (const o of L) {
-    const r = ws.addRow([o.numero, new Date(o.creado_en), o.tipo, o.gravedad, S.areas.get(o.area_id)?.nombre || o.area_id, o.lugar || '', o.descripcion, nombre(o.creado_por),
-      o.estado, o.cerrado_en ? new Date(o.cerrado_en) : '', o.cierre_observaciones || '', o.cerrado_por ? nombre(o.cerrado_por) : '']);
+    const r = ws.addRow([o.numero, fechaXL(o.creado_en), o.tipo, o.gravedad, S.areas.get(o.area_id)?.nombre || o.area_id, o.lugar || '', o.descripcion, nombre(o.creado_por),
+      o.estado, o.cerrado_en ? fechaXL(o.cerrado_en) : '', o.cierre_observaciones || '', o.cerrado_por ? nombre(o.cerrado_por) : '']);
     r.alignment = { wrapText: true, vertical: 'top' }; r.getCell(2).numFmt = 'dd/mm/yyyy hh:mm'; r.getCell(10).numFmt = 'dd/mm/yyyy hh:mm';
     if (o.gravedad === 'Alta') r.getCell(4).font = { bold: true, color: { argb: 'FFC00000' } };
   }
