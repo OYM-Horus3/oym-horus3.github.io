@@ -225,15 +225,15 @@ function marco(titulo, cuerpo, { atras } = {}) {
 function pestanas() {
   const h = location.hash || (esJefatura() || esMonitoreo() ? '#/tablero' : '#/semana');
   const tab = (ruta, ico, txt, badge = '') => `<a href="#/${ruta}" class="${h.startsWith('#/' + ruta) || (ruta === 'semana' && (h === '' || h.startsWith('#/visita') || h.startsWith('#/tarea'))) ? 'act' : ''}">${ico}<span>${txt}</span>${badge}</a>`;
-  const abiertos = misCorrectivos().filter(c => c.estado !== 'Cerrado').length;
+  const abiertos = misCorrectivos().filter(c => ['Abierto', 'En proceso'].includes(c.estado) || puedeAprobarCorr(c)).length;
   if (esMonitoreo()) return tab('tablero', '📊', 'Tablero') + tab('ejecutadas', '✅', 'Ejecutadas') + tab('informe', '📄', 'Informe') + tab('mas', '☰', 'Más');
   if (esJefatura()) return tab('tablero', '📊', 'Tablero') + tab('planificar', '🗓', 'Planificar')
     + tab('aprobar', '✔', 'Aprobar', S.porAprobar ? `<i>${S.porAprobar}</i>` : '')
-    + tab('correctivos', '🔧', 'Correctivos', abiertos ? `<i>${abiertos}</i>` : '') + tab('mas', '☰', 'Más', '<i data-badge="pend"></i>');
+    + tab('correctivos', '🔧', 'Órdenes', abiertos ? `<i>${abiertos}</i>` : '') + tab('mas', '☰', 'Más', '<i data-badge="pend"></i>');
   if (esGestor()) return tab('semana', '📋', 'Mi semana') + tab('planificar', '🗓', 'Planificar')
     + tab('aprobar', '✔', 'Aprobar', S.porAprobar ? `<i>${S.porAprobar}</i>` : '')
-    + tab('correctivos', '🔧', 'Correctivos', abiertos ? `<i>${abiertos}</i>` : '') + tab('mas', '☰', 'Más', '<i data-badge="pend"></i>');
-  return tab('semana', '📋', 'Mi semana') + tab('correctivos', '🔧', 'Correctivos', abiertos ? `<i>${abiertos}</i>` : '')
+    + tab('correctivos', '🔧', 'Órdenes', abiertos ? `<i>${abiertos}</i>` : '') + tab('mas', '☰', 'Más', '<i data-badge="pend"></i>');
+  return tab('semana', '📋', 'Mi semana') + tab('correctivos', '🔧', 'Órdenes', abiertos ? `<i>${abiertos}</i>` : '')
     + tab('rechazados', '↩', 'Rechazados', S.rechazadas.length ? `<i>${S.rechazadas.length}</i>` : '')
     + tab('pendientes', '⟳', 'Sincronizar', '<i data-badge="pend"></i>') + tab('mas', '☰', 'Más');
 }
@@ -539,11 +539,10 @@ function vistaMas() {
 
 // ================================================================== SUPERVISIÓN (paso 4A)
 const nombre = id => { const p = S.personas.get(id); return p ? `${p.nombre} ${p.apellido}` : '—'; };
-const gestionaArea = area => S.yo.es_admin || (esGestor() && area === S.yo.area_id) || (!area && S.yo.rol === 'jefatura' && S.yo.area_id === 'MANTO');
+const gestionaArea = area => S.yo.es_admin || soySupOp() || (esGestor() && area === S.yo.area_id) || (!area && S.yo.rol === 'jefatura' && S.yo.area_id === 'MANTO');
 function misCorrectivos() {
   if (!S.yo) return [];
-  return S.correctivos.filter(c => (esGestor() && gestionaArea(c.area_id)) || c.responsable_id === S.yo.id
-    || c.abierto_por === S.yo.id || (soyScada() && c.origen === 'scada'));
+  return S.correctivos.filter(c => gestionaCorr(c.area_id) || c.responsable_id === S.yo.id || c.abierto_por === S.yo.id);
 }
 const necesitaRed = titulo => { marco(titulo, '<p class="vacio">Esta pantalla necesita conexión a internet.</p>'); };
 async function urlsFirmadas(rutas) {
@@ -621,6 +620,10 @@ async function vistaEjecucion(id) {
     <div class="row1"><span class="tag ${e.resultado === 'OK' ? 'ok' : 'late'}">${esc(e.resultado)}</span>
       ${e.lat ? `<a href="https://maps.google.com/?q=${e.lat},${e.lon}" target="_blank" rel="noopener">Ver ubicación GPS</a>` : '<span class="meta">Sin GPS</span>'}</div>
     ${e.observaciones ? `<p>${esc(e.observaciones)}</p>` : ''}
+    ${S.yo.es_admin || soySupOp() || (S.yo.rol === 'jefatura' && gestionaArea(t.area_id)) ? `<details class="bloque"><summary>✏ Editar observaciones</summary>
+      <textarea id="ej-obs" rows="3">${esc(e.observaciones || '')}</textarea>
+      <button class="btn" data-act="ej-editar-obs" data-id="${e.id}">Guardar observaciones</button>
+      <p class="meta">El cambio queda en la bitácora con el texto anterior.</p></details>` : ''}
     <h2>Evidencia</h2>
     <div class="galeria">${(e.evidencias || []).map(v => urls[v.ruta] ? `<a href="${urls[v.ruta]}" target="_blank" rel="noopener" class="${v.agregada ? 'agregada' : ''}"><img src="${urls[v.ruta]}" alt="">${v.agregada ? `<small>Agregada por ${esc(nombre(v.subida_por))} · ${fechaHora(v.creado_en)}</small>` : ''}</a>` : '').join('') || '<p class="meta">Sin fotos</p>'}</div>
     ${gestor ? `<details class="bloque" ${X.fotos.length ? 'open' : ''}><summary>📷 Agregar evidencia</summary>
@@ -727,32 +730,16 @@ async function actualizarProg(ids, cambios, ok) {
   irA('#/planificar');
 }
 
-// ---------------- Correctivos
-S.filtroCorr = 'Abierto';
-function vistaCorrectivos() {
-  const todos = misCorrectivos().filter(c => enArea(c.area_id));
-  const est = S.filtroCorr;
-  const lista = todos.filter(c => est === 'Abiertos' ? c.estado !== 'Cerrado' : c.estado === est || (est === 'Abierto' && c.estado === 'Abierto'));
-  const ord = { Alta: 0, Media: 1, Baja: 2 };
-  lista.sort((a, b) => ord[a.prioridad] - ord[b.prioridad] || b.abierto_en.localeCompare(a.abierto_en));
-  const cuenta = e => todos.filter(c => c.estado === e).length;
-  marco('Correctivos', `${puedoReportar() ? '<a class="btn primary" href="#/correctivo-nuevo">➕ Nuevo correctivo (SCADA)</a>' : ''}${chipsArea()}
-    <div class="seg filtro">${['Abierto', 'En proceso', 'Cerrado'].map(e => `<button type="button" data-act="filtro-corr" data-val="${e}" class="${est === e ? 'on' : ''}">${e} (${cuenta(e)})</button>`).join('')}</div>
-    ${lista.length ? lista.map(c => {
-      const eqs = etiquetaEquipos(c);
-      return `<a class="card pr-${c.prioridad}" href="#/correctivo/${c.id}">
-        <div class="row1"><b>${esc(c.numero)}</b>${eqs ? `<span>${esc(eqs)}</span>` : ''}<span class="tag ${c.prioridad === 'Alta' ? 'late' : ''}">${esc(c.prioridad)}</span>${c.origen === 'scada' ? '<span class="tag">SCADA</span>' : ''}${c.resuelto_remoto ? '<span class="tag ok">Remoto</span>' : ''}</div>
-        <div class="act">${c.tipo_falla ? esc(c.tipo_falla) + ' · ' : ''}${esc(c.descripcion)}</div>
-        <div class="meta">${fechaHora(c.abierto_en)} · ${c.responsable_id ? esc(nombre(c.responsable_id)) : 'Sin responsable'}</div></a>`;
-    }).join('') : '<p class="vacio">No hay correctivos en este estado.</p>'}`);
-}
+// ---------------- Correctivos (la lista es el tablero de órdenes de trabajo, más abajo)
 
 async function vistaCorrectivo(id) {
   const c = S.correctivos.find(x => x.id === id);
   if (!c) return irA('#/correctivos');
   const q = c.equipo_id ? S.equipos.get(c.equipo_id) : null;
   const gestor = gestionaArea(c.area_id);
-  const puedeCerrar = c.estado !== 'Cerrado' && (gestor || c.responsable_id === S.yo.id);
+  const puedeCerrar = ['Abierto', 'En proceso'].includes(c.estado) && (gestor || c.responsable_id === S.yo.id || (c.origen === 'scada' && gestionaCorr(c.area_id)));
+  const soloEjecuta = c.origen === 'scada' && !gestionaCorr(c.area_id);
+  const ot = await htmlOTDetalle(c);
   let evid = [];
   if (online()) {
     const { data } = await sb.from('evidencias').select('id,ruta').or(`correctivo_id.eq.${c.id}${c.origen_ejecucion_id ? `,ejecucion_id.eq.${c.origen_ejecucion_id}` : ''}`);
@@ -772,7 +759,8 @@ async function vistaCorrectivo(id) {
     ${c.origen_ejecucion_id && esGestor() ? `<a href="#/ejecucion/${c.origen_ejecucion_id}">Ver registro de origen</a>` : ''}
     ${c.cierre_observaciones ? `<p><b>Cierre:</b> ${esc(c.cierre_observaciones)}</p>` : ''}
     <div class="galeria">${evid.map(v => urls[v.ruta] ? `<a href="${urls[v.ruta]}" target="_blank" rel="noopener"><img src="${urls[v.ruta]}" alt=""></a>` : '').join('')}</div>
-    ${gestor && c.estado !== 'Cerrado' ? `
+    ${ot}
+    ${gestor && ['Abierto', 'En proceso'].includes(c.estado) ? `
       <h2>Gestión</h2>
       <label class="lbl">Prioridad</label>
       <div class="seg">${['Alta', 'Media', 'Baja'].map(v => `<button type="button" data-act="corr-campo" data-campo="prioridad" data-val="${v}" class="${c.prioridad === v ? 'on' : ''}">${v}</button>`).join('')}</div>
@@ -780,11 +768,12 @@ async function vistaCorrectivo(id) {
         ${gente.map(p => `<option value="${p.id}" ${p.id === c.responsable_id ? 'selected' : ''}>${esc(p.nombre)} ${esc(p.apellido)}</option>`).join('')}</select></label>
       ${c.estado === 'Abierto' ? '<button class="btn" data-act="corr-campo" data-campo="estado" data-val="En proceso">Pasar a "En proceso"</button>' : ''}` : ''}
     ${puedeCerrar ? `
-      <h2>Cerrar correctivo</h2>
+      <h2>${soloEjecuta ? 'Marcar como ejecutado' : 'Cerrar correctivo'}</h2>
       <label class="lbl">Trabajo realizado<textarea data-campo="observaciones" rows="3" placeholder="Qué se hizo, repuestos usados…">${esc(S.borrador.observaciones)}</textarea></label>
       ${c.origen === 'scada' ? `<label class="lbl">Hora de restablecimiento del equipo<input type="datetime-local" class="sel" id="corr-rest" value="${S.borrador.rest || aLocalGT(Date.now())}"></label>` : ''}
+      <label class="lbl">Horas-hombre <small>(opcional)</small><input type="number" class="sel" id="corr-horas" min="0" step="0.5" value="${S.borrador.horas ?? ''}" placeholder="Ej.: 2.5"></label>
       <div class="fotos">${ths}<label class="add">📷<span>Foto de cierre</span><input type="file" accept="image/*" capture="environment" data-act="foto" hidden></label></div>
-      <button class="btn primary big" data-act="cerrar-corr" data-id="${c.id}">Cerrar correctivo</button>` : ''}
+      <button class="btn primary big" data-act="cerrar-corr" data-id="${c.id}">${soloEjecuta ? 'Marcar como ejecutado (pasa a aprobación)' : 'Cerrar correctivo'}</button>` : ''}
     ${remoto}
   `, { atras: '#/correctivos' });
 }
@@ -814,12 +803,16 @@ async function cerrarCorrectivo(id) {
   }
   const cc = S.correctivos.find(x => x.id === id), rest = document.getElementById('corr-rest')?.value;
   if (cc?.origen === 'scada' && !rest) return toast('Indique la hora de restablecimiento', 'error');
-  const { error } = await sb.rpc('cerrar_correctivo', { p_id: id, p_obs: B.observaciones, ...(cc?.origen === 'scada' ? { p_restablecido: deLocalGT(rest) } : {}) });
+  const hh = document.getElementById('corr-horas')?.value; const horas = hh === '' || hh == null ? null : Number(hh);
+  const soloEjecuta = cc?.origen === 'scada' && !gestionaCorr(cc.area_id);
+  const { error } = soloEjecuta
+    ? await sb.rpc('correctivo_ejecutar', { p_id: id, p_obs: B.observaciones, p_restablecido: deLocalGT(rest), p_horas: horas, p_fotos: [] })
+    : await sb.rpc('cerrar_correctivo', { p_id: id, p_obs: B.observaciones, p_horas: horas, ...(cc?.origen === 'scada' ? { p_restablecido: deLocalGT(rest) } : {}) });
   if (error) return toast(error.message, 'error');
   for (const fid of B.fotos) await fotos.del(fid);
   Object.assign(S.correctivos.find(x => x.id === id), { estado: 'Cerrado', cierre_observaciones: B.observaciones, cerrado_en: new Date().toISOString(), ...(cc?.origen === 'scada' ? { restablecido_en: deLocalGT(rest) } : {}) });
-  S.borrador = null; await guardarCache();
-  toast('Correctivo cerrado', 'ok'); irA('#/correctivos');
+  S.borrador = null; await descargar();
+  toast(soloEjecuta ? 'Marcado como ejecutado; quedó por aprobar' : 'Correctivo cerrado', 'ok'); irA('#/correctivos');
 }
 
 document.addEventListener('click', async ev => {
@@ -964,7 +957,7 @@ document.addEventListener('keyup', ev => { if (ev.target.dataset?.act === 'filtr
 
 // ------------------------------------------------------------------ TABLERO (paso 5A)
 const esJefatura = () => S.yo && (S.yo.rol === 'jefatura' || S.yo.es_admin);
-const veTodasAreas = () => esJefatura() || (esMonitoreo() && !S.yo.monitoreo_area);
+const veTodasAreas = () => esJefatura() || soySupOp() || soyScada() || (esMonitoreo() && !S.yo.monitoreo_area);
 S.periodo = { tipo: 'mes', ref: null };
 const MESES_L = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 const iso = d => d.toISOString().slice(0, 10);
@@ -1516,6 +1509,168 @@ document.addEventListener('change', async ev => {
 document.addEventListener('input', ev => {
   if (ev.target.id !== 'adm-buscar') return;
   clearTimeout(S._admT); S._admT = setTimeout(() => { S.admFiltro = ev.target.value; const pos = ev.target.selectionStart; render(); setTimeout(() => { const i = document.getElementById('adm-buscar'); if (i) { i.focus(); i.setSelectionRange(pos, pos); } }, 50); }, 400);
+});
+
+// ------------------------------------------------------------------ ÓRDENES DE TRABAJO (0.14)
+const soySupOp = () => S.yo?.rol === 'supervisor' && S.yo?.area_id === 'OPER';
+const gestionaCorr = area => !!S.yo && (soyScada() || gestionaArea(area));
+const puedeAprobarCorr = c => c.estado === 'Por aprobar' && gestionaCorr(c.area_id) && (c.ejecutado_por !== S.yo.id || S.yo.es_admin);
+const PLAZO_H = { Alta: 24, Media: 72, Baja: 168 };
+const venceCorr = c => new Date(Date.parse(c.abierto_en) + PLAZO_H[c.prioridad] * 36e5);
+function semaforo(c) {
+  const v = venceCorr(c), fin = c.ejecutado_en || c.cerrado_en;
+  if (c.estado === 'Cerrado' || c.estado === 'Por aprobar') {
+    if (!fin) return '';
+    return new Date(fin) <= v ? '<span class="sem ok">● A tiempo</span>' : `<span class="sem bad">● Fuera de tiempo (${duracion(v, fin)})</span>`;
+  }
+  const resta = v - Date.now(), plazo = PLAZO_H[c.prioridad] * 36e5;
+  if (resta < 0) return `<span class="sem bad">● Vencida hace ${duracion(v)}</span>`;
+  return `<span class="sem ${resta < plazo * 0.25 ? 'med' : 'ok'}">● Vence en ${duracion(Date.now(), v)}</span>`;
+}
+S.ot = { tab: 'pend', prio: '', origen: '', resp: '', periodo: '' };
+S.selCorr = new Set();
+const enTabOT = (c, tab) => tab === 'pend' ? ['Abierto', 'En proceso'].includes(c.estado) : tab === 'apr' ? c.estado === 'Por aprobar' : tab === 'ejec' ? c.estado === 'Cerrado' : true;
+function vistaCorrectivos() {
+  const F = S.ot;
+  const desde = F.periodo === '7' ? Date.now() - 7 * 864e5 : F.periodo === '30' ? Date.now() - 30 * 864e5
+    : F.periodo === 'mes' ? Date.parse(iso(new Date()).slice(0, 8) + '01T06:00:00Z') : 0;
+  const base = misCorrectivos().filter(c => enArea(c.area_id) && (!F.prio || c.prioridad === F.prio) && (!F.origen || c.origen === F.origen)
+    && (!F.resp || (F.resp === '-' ? !c.responsable_id : c.responsable_id === F.resp)) && Date.parse(c.abierto_en) >= desde);
+  const lista = base.filter(c => enTabOT(c, F.tab));
+  const ord = { Alta: 0, Media: 1, Baja: 2 };
+  lista.sort(F.tab === 'pend' ? (a, b) => venceCorr(a) - venceCorr(b) : (a, b) => (b.ejecutado_en || b.abierto_en).localeCompare(a.ejecutado_en || a.abierto_en) || ord[a.prioridad] - ord[b.prioridad]);
+  const n = t => base.filter(c => enTabOT(c, t)).length;
+  const vencidas = base.filter(c => ['Abierto', 'En proceso'].includes(c.estado) && venceCorr(c) < Date.now()).length;
+  const resps = [...new Set(misCorrectivos().map(c => c.responsable_id).filter(Boolean))].map(id => [id, nombre(id)]).sort((a, b) => a[1].localeCompare(b[1]));
+  const aprobables = lista.filter(puedeAprobarCorr);
+  marco('Órdenes de trabajo', `${puedoReportar() ? '<a class="btn primary" href="#/correctivo-nuevo">➕ Nuevo correctivo (SCADA)</a>' : ''}${chipsArea()}
+    <div class="seg filtro">${[['pend', 'Pendientes'], ['apr', 'Por aprobar'], ['ejec', 'Ejecutadas'], ['todas', 'Todas']].map(([v, l]) => `<button type="button" data-act="ot-f" data-k="tab" data-val="${v}" class="${F.tab === v ? 'on' : ''}">${l} (${n(v)})</button>`).join('')}</div>
+    <div class="filtros-ot">
+      <select class="sel" data-act="ot-sel" data-k="prio"><option value="">Toda prioridad</option>${['Alta', 'Media', 'Baja'].map(p => `<option ${F.prio === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
+      <select class="sel" data-act="ot-sel" data-k="origen"><option value="">Todo origen</option><option value="scada" ${F.origen === 'scada' ? 'selected' : ''}>SCADA</option><option value="preventivo" ${F.origen === 'preventivo' ? 'selected' : ''}>Preventivo</option></select>
+      <select class="sel" data-act="ot-sel" data-k="resp"><option value="">Todo responsable</option><option value="-" ${F.resp === '-' ? 'selected' : ''}>Sin asignar</option>${resps.map(([id, nm]) => `<option value="${id}" ${F.resp === id ? 'selected' : ''}>${esc(nm)}</option>`).join('')}</select>
+      <select class="sel" data-act="ot-sel" data-k="periodo"><option value="">Todo el periodo</option><option value="7" ${F.periodo === '7' ? 'selected' : ''}>Últimos 7 días</option><option value="30" ${F.periodo === '30' ? 'selected' : ''}>Últimos 30 días</option><option value="mes" ${F.periodo === 'mes' ? 'selected' : ''}>Este mes</option></select>
+    </div>
+    ${vencidas ? `<p class="aviso">⚠ ${vencidas} orden${vencidas > 1 ? 'es' : ''} vencida${vencidas > 1 ? 's' : ''} según su prioridad (Alta 24 h · Media 72 h · Baja 7 días).</p>` : ''}
+    ${F.tab === 'apr' && aprobables.length ? `<div class="acciones"><button class="btn primary" data-act="ot-aprobar-sel" ${S.selCorr.size ? '' : 'disabled'}>Aprobar seleccionadas (${S.selCorr.size})</button><button class="btn" data-act="ot-sel-todas">Seleccionar todas (${aprobables.length})</button></div>` : ''}
+    <div class="ot-lista">${lista.length ? lista.map(c => {
+      const eqs = etiquetaEquipos(c), chk = puedeAprobarCorr(c) && F.tab === 'apr';
+      return `<div class="card pr-${c.prioridad} ${S.selCorr.has(c.id) ? 'sel' : ''}">${chk ? `<input type="checkbox" class="chk-ot" data-act="ot-chk" data-id="${c.id}" ${S.selCorr.has(c.id) ? 'checked' : ''}>` : ''}
+        <a href="#/correctivo/${c.id}" class="ot-link">
+        <div class="row1"><b>${esc(c.numero)}</b>${eqs ? `<span>${esc(eqs)}</span>` : ''}<span class="tag ${c.prioridad === 'Alta' ? 'late' : ''}">${esc(c.prioridad)}</span><span class="tag">${esc(c.estado)}</span>${c.origen === 'scada' ? '<span class="tag">SCADA</span>' : ''}${c.resuelto_remoto ? '<span class="tag ok">Remoto</span>' : ''}${c.reactivaciones ? `<span class="tag">Reactivada ${c.reactivaciones}×</span>` : ''}</div>
+        <div class="act">${c.tipo_falla ? esc(c.tipo_falla) + ' · ' : ''}${esc(c.descripcion)}</div>
+        <div class="meta">${fechaHora(c.abierto_en)} · ${esc(S.areas.get(c.area_id)?.nombre || c.area_id)} · ${esc(responsableCorr(c))} ${semaforo(c)}</div>
+        ${c.motivo_rechazo && c.estado === 'En proceso' ? `<div class="meta err">Rechazado: ${esc(c.motivo_rechazo)}</div>` : ''}</a></div>`;
+    }).join('') : '<p class="vacio">No hay órdenes con estos filtros.</p>'}</div>`);
+}
+
+// Secciones extra del detalle
+async function htmlOTDetalle(c) {
+  let notas = [], reps = [];
+  if (online()) {
+    const [n, r] = await Promise.all([sb.from('correctivo_notas').select('*').eq('correctivo_id', c.id).order('creado_en'),
+      sb.from('correctivo_repuestos').select('*').eq('correctivo_id', c.id).order('creado_en')]);
+    notas = n.data || []; reps = r.data || [];
+  }
+  const urls = await urlsFirmadas(notas.filter(x => x.foto).map(x => x.foto));
+  const puedeRep = c.responsable_id === S.yo.id || c.ejecutado_por === S.yo.id || gestionaCorr(c.area_id);
+  const gente = [...S.personas.values()].filter(p => p.rol !== 'monitoreo' && (soyScada() || S.yo.es_admin || soySupOp() || p.area_id === c.area_id))
+    .sort((a, b) => (a.area_id === c.area_id ? 0 : 1) - (b.area_id === c.area_id ? 0 : 1) || a.nombre.localeCompare(b.nombre));
+  S.notaOT ||= { id: c.id, texto: '', foto: null };
+  if (S.notaOT.id !== c.id) S.notaOT = { id: c.id, texto: '', foto: null };
+  const fN = S.notaOT.foto ? await fotos.get(S.notaOT.foto) : null;
+  return `
+    <p class="meta">${semaforo(c)} · Tiempo objetivo ${PLAZO_H[c.prioridad] < 100 ? PLAZO_H[c.prioridad] + ' h' : '7 días'} (prioridad ${esc(c.prioridad)})${c.horas_hombre != null ? ` · Horas-hombre: <b>${c.horas_hombre}</b>` : ''}</p>
+    ${c.ejecutado_por ? `<p class="meta">Ejecutado por ${esc(nombre(c.ejecutado_por))} ${c.ejecutado_en ? fechaHora(c.ejecutado_en) : ''}${c.aprobado_por ? ` · Aprobado por ${esc(nombre(c.aprobado_por))} ${fechaHora(c.aprobado_en)}` : ''}</p>` : ''}
+    ${c.motivo_rechazo && c.estado === 'En proceso' ? `<p class="aviso">Rechazado: ${esc(c.motivo_rechazo)}</p>` : ''}
+    ${puedeAprobarCorr(c) ? `<h2>Aprobación</h2>
+      <button class="btn primary big" data-act="ot-aprobar" data-id="${c.id}">✔ Aprobar y cerrar</button>
+      <details class="bloque"><summary>✖ Rechazar (regresa al responsable)</summary>
+        <label class="lbl">Motivo<textarea id="ot-motivo" rows="2" placeholder="Ej.: falta la foto del equipo funcionando"></textarea></label>
+        <button class="btn danger" data-act="ot-rechazar" data-id="${c.id}">Rechazar</button></details>` : ''}
+    ${['Por aprobar', 'Cerrado'].includes(c.estado) && gestionaCorr(c.area_id) ? `<details class="bloque"><summary>✏ Editar comentario de cierre</summary>
+        <textarea id="ot-cierre" rows="3">${esc(c.cierre_observaciones || '')}</textarea>
+        <button class="btn" data-act="ot-editar" data-id="${c.id}">Guardar comentario</button>
+        <p class="meta">El cambio queda en la bitácora con el texto anterior.</p></details>` : ''}
+    ${c.estado === 'Cerrado' && gestionaCorr(c.area_id) ? `<details class="bloque"><summary>↩ Reactivar correctivo</summary>
+        <label class="lbl">Motivo<textarea id="ot-react-mot" rows="2" placeholder="Ej.: la falla volvió a presentarse"></textarea></label>
+        <label class="lbl">Responsable<select class="sel" id="ot-react-resp"><option value="">— Sin asignar —</option>${gente.map(p => `<option value="${p.id}" ${p.id === c.responsable_id ? 'selected' : ''}>${esc(p.nombre)} ${esc(p.apellido)} · ${esc(p.puesto)}</option>`).join('')}</select></label>
+        <button class="btn danger" data-act="ot-reactivar" data-id="${c.id}">Reactivar</button></details>` : ''}
+    <h2>Repuestos y materiales</h2>
+    ${reps.length ? `<table class="tabla t2"><tr><th>Repuesto</th><th>Cant.</th><th>Registró</th><th></th></tr>${reps.map(r => `<tr><td>${esc(r.descripcion)}</td><td>${r.cantidad} ${esc(r.unidad)}</td><td>${esc(nombre(r.persona_id))}</td><td>${r.persona_id === S.yo.id || gestionaCorr(c.area_id) ? `<button type="button" class="mini" data-act="ot-quitar-rep" data-id="${r.id}">✕</button>` : ''}</td></tr>`).join('')}</table>` : '<p class="meta">Sin repuestos registrados.</p>'}
+    ${puedeRep && c.estado !== 'Cerrado' ? `<div class="filtros-ot"><input class="sel" id="rep-desc" placeholder="Repuesto o material"><input class="sel" id="rep-cant" type="number" min="0" step="0.5" placeholder="Cant." style="max-width:90px"><input class="sel" id="rep-uni" placeholder="Unidad" value="unidad" style="max-width:110px"><button class="btn" data-act="ot-rep" data-id="${c.id}">Agregar</button></div>` : ''}
+    <h2>Notas de seguimiento</h2>
+    ${notas.length ? notas.map(x => `<div class="nota"><div class="meta"><b>${esc(nombre(x.persona_id))}</b> · ${fechaHora(x.creado_en)}</div><div>${esc(x.texto)}</div>${x.foto && urls[x.foto] ? `<a href="${urls[x.foto]}" target="_blank" rel="noopener"><img class="mini1" src="${urls[x.foto]}" alt=""></a>` : ''}</div>`).join('') : '<p class="meta">Sin notas todavía.</p>'}
+    ${!esMonitoreo() ? `<label class="lbl">Nueva nota<textarea id="ot-nota" rows="2" placeholder="Avance, hallazgos, qué falta…">${esc(S.notaOT.texto)}</textarea></label>
+      <div class="fotos">${fN ? `<div class="th"><img src="${URL.createObjectURL(fN.blob)}" alt=""><button type="button" data-act="ot-nota-quitar">✕</button></div>` : `<label class="add">📷<span>Foto</span><input type="file" accept="image/*" data-act="ot-nota-foto" hidden></label>`}</div>
+      <button class="btn" data-act="ot-nota" data-id="${c.id}">Agregar nota</button>` : ''}`;
+}
+
+async function accionOT(fn, ok) {
+  if (!online()) return toast('Necesita conexión', 'error');
+  try { const r = await fn(); if (r?.error) throw r.error; await descargar(); toast(ok, 'ok'); return true; }
+  catch (e) { toast(e.message || String(e), 'error'); return false; }
+}
+document.addEventListener('change', async ev => {
+  const el = ev.target;
+  if (el.dataset?.act === 'ot-sel') { S.ot[el.dataset.k] = el.value; S.selCorr.clear(); return render(); }
+  if (el.dataset?.act === 'ot-chk') { el.checked ? S.selCorr.add(el.dataset.id) : S.selCorr.delete(el.dataset.id); return render(); }
+  if (el.dataset?.act === 'ot-nota-foto') {
+    S.notaOT.texto = document.getElementById('ot-nota')?.value || '';
+    const blob = await comprimir(el.files[0]); const fid = uuid(); await fotos.put({ id: fid, blob, tipo: 'foto', tipoArchivo: 'jpg', tomada_en: new Date().toISOString() });
+    S.notaOT.foto = fid; render();
+  }
+});
+document.addEventListener('click', async ev => {
+  const a = ev.target.closest('[data-act^="ot-"]'); if (!a || a.tagName === 'INPUT' || a.tagName === 'SELECT') return;
+  const act = a.dataset.act, id = a.dataset.id;
+  if (act === 'ot-f') { S.ot[a.dataset.k] = a.dataset.val; S.selCorr.clear(); return render(); }
+  if (act === 'ot-sel-todas') { misCorrectivos().filter(c => enArea(c.area_id) && puedeAprobarCorr(c)).forEach(c => S.selCorr.add(c.id)); return render(); }
+  if (act === 'ot-nota-quitar') { S.notaOT.texto = document.getElementById('ot-nota')?.value || ''; await fotos.del(S.notaOT.foto); S.notaOT.foto = null; return render(); }
+  if (act === 'ot-aprobar-sel') {
+    const ids = [...S.selCorr]; a.disabled = true;
+    const { data, error } = await sb.rpc('correctivo_aprobar', { p_ids: ids });
+    if (error) { a.disabled = false; return toast(error.message, 'error'); }
+    S.selCorr.clear(); await descargar(); toast(`${data} orden${data === 1 ? '' : 'es'} aprobada${data === 1 ? '' : 's'}`, 'ok'); return render();
+  }
+  if (act === 'ot-aprobar') { if (await accionOT(() => sb.rpc('correctivo_aprobar', { p_ids: [id] }), 'Correctivo aprobado y cerrado')) render(); return; }
+  if (act === 'ot-rechazar') {
+    const m = document.getElementById('ot-motivo').value.trim(); if (!m) return toast('Indique el motivo', 'error');
+    if (await accionOT(() => sb.rpc('correctivo_rechazar', { p_id: id, p_motivo: m }), 'Correctivo rechazado; regresó al responsable')) render(); return;
+  }
+  if (act === 'ot-editar') {
+    const t = document.getElementById('ot-cierre').value.trim(); if (!t) return toast('El comentario no puede quedar vacío', 'error');
+    if (await accionOT(() => sb.rpc('correctivo_editar_cierre', { p_id: id, p_texto: t }), 'Comentario actualizado')) render(); return;
+  }
+  if (act === 'ot-reactivar') {
+    const m = document.getElementById('ot-react-mot').value.trim(); if (!m) return toast('Indique el motivo', 'error');
+    const r = document.getElementById('ot-react-resp').value || null;
+    if (await accionOT(() => sb.rpc('correctivo_reactivar', { p_id: id, p_motivo: m, p_responsable: r }), 'Correctivo reactivado')) render(); return;
+  }
+  if (act === 'ot-rep') {
+    const d = document.getElementById('rep-desc').value.trim(), q = Number(document.getElementById('rep-cant').value), u = document.getElementById('rep-uni').value;
+    if (!d || !(q > 0)) return toast('Indique el repuesto y la cantidad', 'error');
+    if (await accionOT(() => sb.rpc('correctivo_repuesto', { p_id: id, p_descripcion: d, p_cantidad: q, p_unidad: u }), 'Repuesto agregado')) render(); return;
+  }
+  if (act === 'ot-quitar-rep') { if (await accionOT(() => sb.rpc('correctivo_quitar_repuesto', { p_rep: id }), 'Repuesto quitado')) render(); return; }
+  if (act === 'ot-nota') {
+    const t = document.getElementById('ot-nota').value.trim(); if (!t) return toast('Escriba la nota', 'error');
+    a.disabled = true;
+    const ok = await accionOT(async () => {
+      let ruta = null;
+      if (S.notaOT.foto) ruta = (await subirCapturas([S.notaOT.foto], id))[0];
+      const r = await sb.rpc('correctivo_nota', { p_id: id, p_texto: t, p_foto: ruta });
+      if (!r.error && S.notaOT.foto) await fotos.del(S.notaOT.foto);
+      return r;
+    }, 'Nota agregada');
+    if (ok) S.notaOT = null; a.disabled = false; render();
+  }
+});
+// Editar observaciones de un registro preventivo
+document.addEventListener('click', async ev => {
+  const a = ev.target.closest('[data-act="ej-editar-obs"]'); if (!a) return;
+  const t = document.getElementById('ej-obs').value;
+  if (await accionOT(() => sb.rpc('ejecucion_editar_obs', { p_id: a.dataset.id, p_texto: t }), 'Observaciones actualizadas')) render();
 });
 
 // ------------------------------------------------------------------ CORRECTIVOS DESDE EL SCADA (0.13)
