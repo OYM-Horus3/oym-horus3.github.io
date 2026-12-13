@@ -207,7 +207,24 @@ function pintarBarra() {
   if (na) na.textContent = S.avisos.filter(a => !a.leida).length || '';
 }
 
+const esPC = () => window.matchMedia('(min-width: 1024px)').matches;
+let _pcAntes = null;
+window.addEventListener('resize', () => { const v = esPC(); if (_pcAntes !== null && v !== _pcAntes) render(); _pcAntes = v; });
+function pestanasPC() {
+  const h = location.hash;
+  const l = (ruta, ico, txt) => `<a href="#/${ruta}" class="${h.startsWith('#/' + ruta) && !h.startsWith('#/' + ruta + '-') ? 'act' : ''}">${ico}<span>${txt}</span></a>`;
+  const extra = [];
+  if (esGestor() && !esJefatura()) extra.push(l('tablero', '📊', 'Tablero'));
+  extra.push(l('ejecutadas', '✅', 'Ejecutadas'));
+  if (esGestor() || esMonitoreo()) extra.push(l('informe', '📄', 'Informe garantías'));
+  if (!esMonitoreo()) extra.push(l('sso', '🦺', 'Seguridad SSO'));
+  if (S.yo?.es_admin) extra.push(l('usuarios', '👥', 'Usuarios'), l('tareas-area', '🗂', 'Áreas de tareas'));
+  return `<div class="pc-marca"><img src="icons/logo-horus.png" alt="Horus"><span>O&amp;M Horus III</span></div>
+    ${pestanas().replace(/<a href="#\/mas"[\s\S]*?<\/a>/, '')}<div class="pc-sep">Consultas</div>${extra.join('')}
+    <div class="pc-sep"></div>${l('avisos', '🔔', 'Avisos')}${l('mas', '☰', 'Más')}`;
+}
 function marco(titulo, cuerpo, { atras } = {}) {
+  document.body.classList.toggle('pc', esPC()); _pcAntes = esPC();
   const { anio, semana, lunes } = S.semana;
   $app.innerHTML = `
   <header class="top">
@@ -218,7 +235,7 @@ function marco(titulo, cuerpo, { atras } = {}) {
   </header>
   <div id="estado" class="estado"></div>
   <main>${cuerpo}</main>
-  <nav class="tabs">${pestanas()}</nav>`;
+  <nav class="tabs">${esPC() ? pestanasPC() : pestanas()}</nav>`;
   pintarBarra();
 }
 
@@ -750,7 +767,7 @@ async function vistaCorrectivo(id) {
   const ths = (await Promise.all(S.borrador.fotos.map(async fid => { const f = await fotos.get(fid); return f ? `<div class="th"><img src="${URL.createObjectURL(f.blob)}" alt=""><button type="button" data-act="quitar-foto" data-id="${fid}">✕</button></div>` : ''; }))).join('');
   const gente = [...S.personas.values()].filter(p => S.yo.es_admin || !c.area_id || p.area_id === c.area_id);
   const remoto = await htmlResolverRemoto(c);
-  marco(c.numero, `
+  const det = `
     <div class="row1"><span class="tag">${esc(c.estado)}</span><span class="tag ${c.prioridad === 'Alta' ? 'late' : ''}">Prioridad ${esc(c.prioridad)}</span>${c.origen !== 'scada' && q ? `<b>${esc(q.codigo)}</b>` : ''}</div>
     <p class="act">${esc(c.descripcion)}</p>
     <p class="meta">Abierto ${fechaHora(c.abierto_en)} por ${esc(nombre(c.abierto_por))}${c.cerrado_en ? ` · Cerrado ${fechaHora(c.cerrado_en)}` : ''}</p>
@@ -775,7 +792,9 @@ async function vistaCorrectivo(id) {
       <div class="fotos">${ths}<label class="add">📷<span>Foto de cierre</span><input type="file" accept="image/*" capture="environment" data-act="foto" hidden></label></div>
       <button class="btn primary big" data-act="cerrar-corr" data-id="${c.id}">${soloEjecuta ? 'Marcar como ejecutado (pasa a aprobación)' : 'Cerrar correctivo'}</button>` : ''}
     ${remoto}
-  `, { atras: '#/correctivos' });
+  `;
+  if (esPC() && S.otVista !== 'kanban') return marco('Órdenes de trabajo', `<div class="ot-split"><div class="ot-izq">${htmlBoard(c.id)}</div><div class="ot-panel"><div class="ot-panel-tit"><b>${esc(c.numero)}</b><a href="#/correctivos" class="mini">✕</a></div>${det}</div></div>`);
+  marco(c.numero, det, { atras: '#/correctivos' });
 }
 
 async function actualizarCorrectivo(id, cambios) {
@@ -1530,7 +1549,7 @@ function semaforo(c) {
 S.ot = { tab: 'pend', prio: '', origen: '', resp: '', periodo: '' };
 S.selCorr = new Set();
 const enTabOT = (c, tab) => tab === 'pend' ? ['Abierto', 'En proceso'].includes(c.estado) : tab === 'apr' ? c.estado === 'Por aprobar' : tab === 'ejec' ? c.estado === 'Cerrado' : true;
-function vistaCorrectivos() {
+function htmlBoard(sel) {
   const F = S.ot;
   const desde = F.periodo === '7' ? Date.now() - 7 * 864e5 : F.periodo === '30' ? Date.now() - 30 * 864e5
     : F.periodo === 'mes' ? Date.parse(iso(new Date()).slice(0, 8) + '01T06:00:00Z') : 0;
@@ -1543,8 +1562,10 @@ function vistaCorrectivos() {
   const vencidas = base.filter(c => ['Abierto', 'En proceso'].includes(c.estado) && venceCorr(c) < Date.now()).length;
   const resps = [...new Set(misCorrectivos().map(c => c.responsable_id).filter(Boolean))].map(id => [id, nombre(id)]).sort((a, b) => a[1].localeCompare(b[1]));
   const aprobables = lista.filter(puedeAprobarCorr);
-  marco('Órdenes de trabajo', `${puedoReportar() ? '<a class="btn primary" href="#/correctivo-nuevo">➕ Nuevo correctivo (SCADA)</a>' : ''}${chipsArea()}
-    <div class="seg filtro">${[['pend', 'Pendientes'], ['apr', 'Por aprobar'], ['ejec', 'Ejecutadas'], ['todas', 'Todas']].map(([v, l]) => `<button type="button" data-act="ot-f" data-k="tab" data-val="${v}" class="${F.tab === v ? 'on' : ''}">${l} (${n(v)})</button>`).join('')}</div>
+  const kanban = esPC() && S.otVista === 'kanban';
+  return `<div class="ot-cab">${esPC() ? `<div class="seg vista-ot"><button type="button" data-act="ot-vista" data-val="lista" class="${!kanban ? 'on' : ''}">☰ Lista</button><button type="button" data-act="ot-vista" data-val="kanban" class="${kanban ? 'on' : ''}">▦ Kanban</button></div>` : ''}
+    ${puedoReportar() ? '<a class="btn primary" href="#/correctivo-nuevo">➕ Nuevo correctivo (SCADA)</a>' : ''}</div>${chipsArea()}
+    ${kanban ? '' : `<div class="seg filtro">${[['pend', 'Pendientes'], ['apr', 'Por aprobar'], ['ejec', 'Ejecutadas'], ['todas', 'Todas']].map(([v, l]) => `<button type="button" data-act="ot-f" data-k="tab" data-val="${v}" class="${F.tab === v ? 'on' : ''}">${l} (${n(v)})</button>`).join('')}</div>`}
     <div class="filtros-ot">
       <select class="sel" data-act="ot-sel" data-k="prio"><option value="">Toda prioridad</option>${['Alta', 'Media', 'Baja'].map(p => `<option ${F.prio === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
       <select class="sel" data-act="ot-sel" data-k="origen"><option value="">Todo origen</option><option value="scada" ${F.origen === 'scada' ? 'selected' : ''}>SCADA</option><option value="preventivo" ${F.origen === 'preventivo' ? 'selected' : ''}>Preventivo</option></select>
@@ -1553,16 +1574,55 @@ function vistaCorrectivos() {
     </div>
     ${vencidas ? `<p class="aviso">⚠ ${vencidas} orden${vencidas > 1 ? 'es' : ''} vencida${vencidas > 1 ? 's' : ''} según su prioridad (Alta 24 h · Media 72 h · Baja 7 días).</p>` : ''}
     ${F.tab === 'apr' && aprobables.length ? `<div class="acciones"><button class="btn primary" data-act="ot-aprobar-sel" ${S.selCorr.size ? '' : 'disabled'}>Aprobar seleccionadas (${S.selCorr.size})</button><button class="btn" data-act="ot-sel-todas">Seleccionar todas (${aprobables.length})</button></div>` : ''}
-    <div class="ot-lista">${lista.length ? lista.map(c => {
+    ${kanban ? htmlKanban(base) : `<div class="ot-lista">${lista.length ? lista.map(c => {
       const eqs = etiquetaEquipos(c), chk = puedeAprobarCorr(c) && F.tab === 'apr';
-      return `<div class="card pr-${c.prioridad} ${S.selCorr.has(c.id) ? 'sel' : ''}">${chk ? `<input type="checkbox" class="chk-ot" data-act="ot-chk" data-id="${c.id}" ${S.selCorr.has(c.id) ? 'checked' : ''}>` : ''}
+      return `<div class="card pr-${c.prioridad} ${S.selCorr.has(c.id) || c.id === sel ? 'sel' : ''}">${chk ? `<input type="checkbox" class="chk-ot" data-act="ot-chk" data-id="${c.id}" ${S.selCorr.has(c.id) ? 'checked' : ''}>` : ''}
         <a href="#/correctivo/${c.id}" class="ot-link">
         <div class="row1"><b>${esc(c.numero)}</b>${eqs ? `<span>${esc(eqs)}</span>` : ''}<span class="tag ${c.prioridad === 'Alta' ? 'late' : ''}">${esc(c.prioridad)}</span><span class="tag">${esc(c.estado)}</span>${c.origen === 'scada' ? '<span class="tag">SCADA</span>' : ''}${c.resuelto_remoto ? '<span class="tag ok">Remoto</span>' : ''}${c.reactivaciones ? `<span class="tag">Reactivada ${c.reactivaciones}×</span>` : ''}</div>
         <div class="act">${c.tipo_falla ? esc(c.tipo_falla) + ' · ' : ''}${esc(c.descripcion)}</div>
         <div class="meta">${fechaHora(c.abierto_en)} · ${esc(S.areas.get(c.area_id)?.nombre || c.area_id)} · ${esc(responsableCorr(c))} ${semaforo(c)}</div>
         ${c.motivo_rechazo && c.estado === 'En proceso' ? `<div class="meta err">Rechazado: ${esc(c.motivo_rechazo)}</div>` : ''}</a></div>`;
-    }).join('') : '<p class="vacio">No hay órdenes con estos filtros.</p>'}</div>`);
+    }).join('') : '<p class="vacio">No hay órdenes con estos filtros.</p>'}</div>`}`;
 }
+function vistaCorrectivos() {
+  if (esPC() && S.otVista !== 'kanban') return marco('Órdenes de trabajo', `<div class="ot-split"><div class="ot-izq">${htmlBoard()}</div><div class="ot-panel"><p class="vacio">Seleccione una orden para ver su detalle aquí.</p></div></div>`);
+  marco('Órdenes de trabajo', htmlBoard());
+}
+S.otVista = (() => { try { return localStorage.getItem('otVista') || 'lista'; } catch { return 'lista'; } })();
+const COLS_KB = [['Abierto', 'Abiertas'], ['En proceso', 'En proceso'], ['Por aprobar', 'Por aprobar'], ['Cerrado', 'Cerradas (30 días)']];
+function htmlKanban(base) {
+  const hace30 = Date.now() - 30 * 864e5;
+  return `<div class="kanban">${COLS_KB.map(([e, l]) => {
+    const cs = base.filter(c => c.estado === e && (e !== 'Cerrado' || Date.parse(c.cerrado_en || c.abierto_en) >= hace30))
+      .sort((a, b) => e === 'Cerrado' ? (b.cerrado_en || '').localeCompare(a.cerrado_en || '') : venceCorr(a) - venceCorr(b));
+    return `<div class="kb-col" data-estado="${e}"><div class="kb-tit">${l} <span>${cs.length}</span></div>
+      ${cs.map(c => `<a class="kb-card pr-${c.prioridad}" href="#/correctivo/${c.id}" draggable="${gestionaCorr(c.area_id) || c.responsable_id === S.yo.id}" data-id="${c.id}">
+        <div class="row1"><b>${esc(c.numero)}</b><span class="tag ${c.prioridad === 'Alta' ? 'late' : ''}">${esc(c.prioridad)}</span>${c.origen === 'scada' ? '<span class="tag">SCADA</span>' : ''}</div>
+        <div class="act">${esc(etiquetaEquipos(c) || '')}${etiquetaEquipos(c) ? ' · ' : ''}${esc((c.tipo_falla ? c.tipo_falla + ' · ' : '') + c.descripcion).slice(0, 110)}</div>
+        <div class="meta">${esc(responsableCorr(c))}</div><div class="meta">${semaforo(c)}</div></a>`).join('') || '<p class="meta">—</p>'}</div>`;
+  }).join('')}</div><p class="meta">Arrastre una tarjeta para cambiar su estado: a "En proceso" la toma el responsable; a "Cerradas" aprueba una orden por aprobar. Para marcar como ejecutada se abre el detalle con el formulario.</p>`;
+}
+// Arrastrar tarjetas del Kanban
+document.addEventListener('dragstart', ev => { const c = ev.target.closest?.('.kb-card'); if (c) { ev.dataTransfer.setData('text/plain', c.dataset.id); c.classList.add('arrastra'); } });
+document.addEventListener('dragend', ev => ev.target.closest?.('.kb-card')?.classList.remove('arrastra'));
+document.addEventListener('dragover', ev => { const col = ev.target.closest?.('.kb-col'); if (col) { ev.preventDefault(); col.classList.add('sobre'); } });
+document.addEventListener('dragleave', ev => ev.target.closest?.('.kb-col')?.classList.remove('sobre'));
+document.addEventListener('drop', async ev => {
+  const col = ev.target.closest?.('.kb-col'); if (!col) return; ev.preventDefault(); col.classList.remove('sobre');
+  const c = S.correctivos.find(x => x.id === ev.dataTransfer.getData('text/plain')); if (!c) return;
+  const destino = col.dataset.estado; if (destino === c.estado) return;
+  if (!online()) return toast('Necesita conexión', 'error');
+  if (destino === 'En proceso' && c.estado === 'Abierto') {
+    if (!c.responsable_id && !gestionaArea(c.area_id)) return toast('Asigne un responsable primero', 'error');
+    return actualizarCorrectivo(c.id, { estado: 'En proceso' });
+  }
+  if (destino === 'Cerrado' && c.estado === 'Por aprobar') {
+    if (!puedeAprobarCorr(c)) return toast('No puede aprobar esta orden', 'error');
+    if (await accionOT(() => sb.rpc('correctivo_aprobar', { p_ids: [c.id] }), `${c.numero} aprobado y cerrado`)) render(); return;
+  }
+  if (destino === 'Por aprobar' || destino === 'Cerrado') { toast('Complete el formulario de cierre en el detalle', 'info'); return irA(`#/correctivo/${c.id}`); }
+  toast('Ese cambio se hace desde el detalle de la orden (reactivar o rechazar)', 'info'); irA(`#/correctivo/${c.id}`);
+});
 
 // Secciones extra del detalle
 async function htmlOTDetalle(c) {
@@ -1625,6 +1685,7 @@ document.addEventListener('click', async ev => {
   const a = ev.target.closest('[data-act^="ot-"]'); if (!a || a.tagName === 'INPUT' || a.tagName === 'SELECT') return;
   const act = a.dataset.act, id = a.dataset.id;
   if (act === 'ot-f') { S.ot[a.dataset.k] = a.dataset.val; S.selCorr.clear(); return render(); }
+  if (act === 'ot-vista') { S.otVista = a.dataset.val; try { localStorage.setItem('otVista', S.otVista); } catch { /* sin almacenamiento */ } return irA('#/correctivos'); }
   if (act === 'ot-sel-todas') { misCorrectivos().filter(c => enArea(c.area_id) && puedeAprobarCorr(c)).forEach(c => S.selCorr.add(c.id)); return render(); }
   if (act === 'ot-nota-quitar') { S.notaOT.texto = document.getElementById('ot-nota')?.value || ''; await fotos.del(S.notaOT.foto); S.notaOT.foto = null; return render(); }
   if (act === 'ot-aprobar-sel') {
