@@ -878,7 +878,7 @@ async function vistaCorrectivo(id) {
       ${c.estado === 'Abierto' ? '<button class="btn" data-act="corr-campo" data-campo="estado" data-val="En proceso">Pasar a "En proceso"</button>' : ''}` : ''}
     ${puedeCerrar ? `
       <h2>${soloEjecuta ? 'Marcar como ejecutado' : 'Cerrar correctivo'}</h2>
-      <label class="lbl">Trabajo realizado<textarea data-campo="observaciones" rows="3" placeholder="Qué se hizo, repuestos usados…">${esc(S.borrador.observaciones)}</textarea></label>
+      <label class="lbl">Trabajo realizado <small>(obligatorio, mínimo 10 caracteres)</small><textarea data-campo="observaciones" rows="3" placeholder="Qué se hizo, repuestos usados…">${esc(S.borrador.observaciones)}</textarea></label>
       ${c.origen === 'scada' ? `<label class="lbl">Hora de restablecimiento del equipo<input type="datetime-local" class="sel" id="corr-rest" value="${S.borrador.rest || aLocalGT(Date.now())}"></label>` : ''}
       <label class="lbl">Horas-hombre <small>(opcional)</small><input type="number" class="sel" id="corr-horas" min="0" step="0.5" value="${S.borrador.horas ?? ''}" placeholder="Ej.: 2.5"></label>
       <div class="fotos">${ths}<label class="add">📷<span>Foto de cierre</span><input type="file" accept="image/*" capture="environment" data-act="foto" hidden></label></div>
@@ -897,11 +897,15 @@ async function actualizarCorrectivo(id, cambios) {
   await guardarCache(); toast('Correctivo actualizado', 'ok'); render();
 }
 
+const comentarioValido = t => String(t || '').replace(/[\s\p{P}]/gu, '').length >= 10;
 async function cerrarCorrectivo(id) {
   if (!online()) return toast('Necesita conexión para cerrar el correctivo', 'error');
   const B = S.borrador;
+  const ta = document.querySelector('textarea[data-campo=observaciones]');
+  if (ta) B.observaciones = ta.value;                 // lo que está escrito en pantalla, no lo guardado
+  B.observaciones = B.observaciones.trim();
+  if (!comentarioValido(B.observaciones)) { ta?.focus(); return toast('Describa el trabajo realizado (mínimo 10 caracteres)', 'error'); }
   if (!B.fotos.length) return toast('Agregue al menos una foto de cierre', 'error');
-  if (!B.observaciones.trim()) return toast('Describa el trabajo realizado', 'error');
   const anio = new Date().getUTCFullYear();
   for (const fid of B.fotos) {
     const f = await fotos.get(fid);
@@ -1822,7 +1826,7 @@ document.addEventListener('click', async ev => {
     if (await accionOT(() => sb.rpc('correctivo_rechazar', { p_id: id, p_motivo: m }), 'Correctivo rechazado; regresó al responsable')) render(); return;
   }
   if (act === 'ot-editar') {
-    const t = document.getElementById('ot-cierre').value.trim(); if (!t) return toast('El comentario no puede quedar vacío', 'error');
+    const t = document.getElementById('ot-cierre').value.trim(); if (!comentarioValido(t)) return toast('Escriba el comentario de cierre (mínimo 10 caracteres)', 'error');
     if (await accionOT(() => sb.rpc('correctivo_editar_cierre', { p_id: id, p_texto: t }), 'Comentario actualizado')) render(); return;
   }
   if (act === 'ot-reactivar') {
@@ -2051,7 +2055,7 @@ document.addEventListener('click', async ev => {
   if (act === 'rr-guardar') {
     leerRR(); const X = S.rr;
     if (!X.hora) return toast('Indique la hora de restablecimiento', 'error');
-    if (!X.obs.trim()) return toast('Describa cómo se resolvió', 'error');
+    if (!comentarioValido(X.obs)) return toast('Describa cómo se resolvió (mínimo 10 caracteres)', 'error');
     if (!X.fotos.length) return toast('Agregue la captura del SCADA', 'error');
     a.disabled = true; a.textContent = 'Guardando…';
     try {
