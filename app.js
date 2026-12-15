@@ -542,7 +542,7 @@ async function enviarCorreccion() {
 function vistaAvisos() {
   marco('Avisos', S.avisos.length ? S.avisos.map(a => `
     <div class="card ${a.leida ? 'done' : ''}" data-act="leer-aviso" data-id="${a.id}">
-      <div class="row1"><b>${esc({ asignada: 'Tarea asignada', rechazada: 'Registro rechazado', por_aprobar: 'Por aprobar', correctivo: 'Correctivo', resumen: 'Resumen del día', sso: 'Seguridad SSO' }[a.tipo] || a.tipo)}</b><span class="meta">${fechaHora(a.creada_en)}</span></div>
+      <div class="row1"><b>${esc({ asignada: 'Tarea asignada', rechazada: 'Registro rechazado', por_aprobar: 'Por aprobar', correctivo: 'Correctivo', resumen: 'Resumen del día', sso: 'Seguridad SSO', corregido: 'Registro corregido' }[a.tipo] || a.tipo)}</b><span class="meta">${fechaHora(a.creada_en)}</span></div>
       <div class="act">${esc(a.mensaje)}</div></div>`).join('') : '<p class="vacio">No tiene avisos.</p>');
 }
 
@@ -644,6 +644,7 @@ async function vistaEjecucion(id) {
     <p class="meta">${esc(e.responsable_texto || nombre(e.persona_id))} · ${fechaHora(e.fin)} · Estado: <b>${esc(e.estado_aprob)}</b>${e.historica ? ' · Historial' : ''}${e.registro_tardio ? ' · Registro tardío' : ''}</p>
     <div class="row1"><span class="tag ${e.resultado === 'OK' ? 'ok' : 'late'}">${esc(e.resultado)}</span>
       ${e.lat ? `<a href="https://maps.google.com/?q=${e.lat},${e.lon}" target="_blank" rel="noopener">Ver ubicación GPS</a>` : '<span class="meta">Sin GPS</span>'}</div>
+    ${e.corregido_en ? `<p class="aviso">Checklist corregido por ${esc(nombre(e.corregido_por))} el ${fechaHora(e.corregido_en)}: ${esc(e.motivo_correccion || '')}</p>` : ''}
     ${e.observaciones ? `<p>${esc(e.observaciones)}</p>` : ''}
     ${S.yo.es_admin || soySupOp() || (S.yo.rol === 'jefatura' && gestionaArea(t.area_id)) ? `<details class="bloque"><summary>✏ Editar observaciones</summary>
       <textarea id="ej-obs" rows="3">${esc(e.observaciones || '')}</textarea>
@@ -659,6 +660,7 @@ async function vistaEjecucion(id) {
     </details>` : ''}
     ${chk ? `<h2>${esc(chk.nombre)}</h2><table class="tabla">${chk.items.filter(i => resp.has(i.id)).map(i => { const r = resp.get(i.id);
       return `<tr class="${r.conforme === false ? 'nc' : ''}"><td>${i.numero}</td><td>${esc(i.actividad)}</td><td>${valor(i, r)}</td></tr>`; }).join('')}</table>` : ''}
+    ${S.yo.es_admin && chk && !e.anulada ? bloqueCorreccion(e, t, chk, resp) : ''}
     ${e.firma_ruta && urls[e.firma_ruta] ? `<h2>Firma</h2><img class="firma" src="${urls[e.firma_ruta]}" alt="Firma">` : ''}
     ${puede ? `
       <button class="btn primary big" data-act="aprobar-una" data-id="${e.id}">Aprobar</button>
@@ -672,6 +674,64 @@ async function vistaEjecucion(id) {
       : `<p class="meta">Este registro no tiene un técnico con usuario en la app (historial o cuadrilla); solo se le pueden agregar fotos.</p>`) : ''}
   `, { atras: S._volver || '#/aprobar' });
 }
+
+// ---------------- Corrección del checklist por el administrador (0.17)
+function bloqueCorreccion(e, t, chk, resp) {
+  const X = S.extra;
+  if (!X.cc) X.cc = { vals: {}, res: e.resultado, motivo: '', abierto: false };
+  const C = X.cc;
+  const items = chk.items.filter(i => resp.has(i.id));
+  const val = i => C.vals[i.id] ?? resp.get(i.id) ?? {};
+  const ctrl = i => {
+    const r = val(i);
+    if (i.tipo_dato === 'marca') return `<div class="seg">${[['true', 'Completo', 'ok'], ['false', 'Incompleto', 'bad']].map(([v, l, k]) =>
+      `<button type="button" data-act="cc-val" data-item="${i.id}" data-campo="marca" data-val="${v}" class="${String(r.marca) === v ? 'on ' + k : ''}">${l}</button>`).join('')}</div>`;
+    if (i.tipo_dato === 'numero') {
+      const crit = [i.criterio_min != null ? `≥ ${i.criterio_min}` : '', i.criterio_max != null ? `≤ ${i.criterio_max}` : ''].filter(Boolean).join(' y ');
+      return `<div class="num"><input type="number" inputmode="decimal" step="any" data-cc-item="${i.id}" value="${r.valor_numero ?? ''}"><span>${esc(i.unidad || '')}</span>${crit ? `<small>Criterio: ${esc(crit)} ${esc(i.unidad || '')}</small>` : ''}</div>`;
+    }
+    if (i.tipo_dato === 'opcion') return `<div class="seg">${(i.opciones || []).map(o =>
+      `<button type="button" data-act="cc-val" data-item="${i.id}" data-campo="valor_texto" data-val="${esc(o)}" class="${r.valor_texto === o ? 'on' : ''}">${esc(o)}</button>`).join('')}</div>`;
+    return `<input type="text" data-cc-item="${i.id}" value="${esc(r.valor_texto ?? '')}">`;
+  };
+  return `<details class="bloque" id="cc-bloque" ${C.abierto ? 'open' : ''}><summary>🛠 Corregir checklist (administrador)</summary>
+    <p class="meta">Cambie solo lo que esté mal. El registro no se repite ni cambia su aprobación; el antes y el después quedan en la bitácora y se avisa al técnico. Si un valor queda fuera de criterio o el resultado pasa a No OK se abre el correctivo como en un registro normal.</p>
+    ${items.map(i => `<div class="ck"><div class="ckq"><span class="n">${i.numero}</span>${esc(i.actividad)}</div>${ctrl(i)}</div>`).join('')}
+    <label class="lbl">Resultado</label>
+    <div class="seg">${['OK', 'No OK', 'N/A'].map(v => `<button type="button" data-act="cc-res" data-val="${v}" class="${C.res === v ? 'on ' + (v === 'OK' ? 'ok' : v === 'No OK' ? 'bad' : '') : ''}">${v}</button>`).join('')}</div>
+    <label class="lbl">Motivo de la corrección<textarea id="cc-motivo" rows="2" placeholder="Ej.: el técnico digitó 45 en lugar de 4.5">${esc(C.motivo)}</textarea></label>
+    <button class="btn primary" data-act="cc-guardar" data-id="${e.id}">Guardar corrección</button></details>`;
+}
+function ccLeer() {   // guarda lo escrito antes de volver a dibujar
+  const C = S.extra?.cc; if (!C) return;
+  C.abierto = !!document.getElementById('cc-bloque')?.open;
+  const m = document.getElementById('cc-motivo'); if (m) C.motivo = m.value;
+  document.querySelectorAll('[data-cc-item]').forEach(el => {
+    const id = el.dataset.ccItem, campo = el.type === 'number' ? 'valor_numero' : 'valor_texto';
+    C.vals[id] = { ...(C.vals[id] || {}), [campo]: el.value };
+  });
+}
+document.addEventListener('click', async ev => {
+  const a = ev.target.closest('[data-act^="cc-"]'); if (!a || !S.extra?.cc) return;
+  ev.preventDefault();
+  const C = S.extra.cc; ccLeer();
+  if (a.dataset.act === 'cc-val') {
+    const v = a.dataset.campo === 'marca' ? a.dataset.val === 'true' : a.dataset.val;
+    C.vals[a.dataset.item] = { ...(C.vals[a.dataset.item] || {}), [a.dataset.campo]: v }; return render();
+  }
+  if (a.dataset.act === 'cc-res') { C.res = a.dataset.val; return render(); }
+  if (a.dataset.act === 'cc-guardar') {
+    if (!C.motivo.trim()) return toast('Escriba el motivo de la corrección', 'error');
+    const cambios = Object.entries(C.vals).map(([id, v]) => ({ item_id: Number(id), ...v }));
+    if (!online()) return toast('Necesita conexión para guardar la corrección', 'error');
+    if (!confirm('¿Guardar la corrección del checklist? Se avisará al técnico.')) return;
+    a.disabled = true;
+    const { data, error } = await sb.rpc('ejecucion_corregir', { p_id: a.dataset.id, p_cambios: cambios, p_resultado: C.res, p_motivo: C.motivo.trim() });
+    a.disabled = false;
+    if (error) return toast(error.message, 'error');
+    S.extra = null; toast(`Corrección guardada (${data} cambio${data === 1 ? '' : 's'})`, 'ok'); render();
+  }
+});
 
 // ---------------- Planificar
 function gruposPlan() {
