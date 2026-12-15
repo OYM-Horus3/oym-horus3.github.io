@@ -1320,12 +1320,13 @@ async function vistaInforme() {
       <div class="tile"><b>${pct}%</b><span>Cumplimiento</span></div><div class="tile ${n('Reprogramada') ? 'med' : ''}"><b>${n('Reprogramada')}</b><span>Reprogramadas</span></div>
       <div class="tile ${F.filter(f => f.resultado === 'No OK').length ? 'bad' : ''}"><b>${F.filter(f => f.resultado === 'No OK').length}</b><span>No OK</span></div>
       <div class="tile"><b>${I.fotos.length}</b><span>Fotos</span></div>
+      <div class="tile"><b>${(I.checklists || []).length}</b><span>Anexos de checklist</span></div>
     </div>
     ${sinAprob ? `<p class="aviso late">${sinAprob} filas ejecutadas aún no están aprobadas; saldrán con la nota "Pendiente de aprobación".</p>` : ''}
     <button class="btn primary big" data-act="inf-excel">⬇ Excel (para copiar y pegar)</button>
     <button class="btn primary big" data-act="inf-pdf">⬇ PDF con portada</button>
-    <button class="btn" data-act="inf-zip" ${I.fotos.length ? '' : 'disabled'}>⬇ Fotos en .zip (${I.fotos.length})</button>
-    <p class="pie">Una fila por tarea y por día; las tareas de varios equipos salen en una sola fila con el avance (por ejemplo, 38 de 38 equipos). Correctivos de la semana: ${I.correctivos.length}.</p>`, { atras: '#/mas' });
+    <button class="btn" data-act="inf-zip" ${I.fotos.length || (I.checklists || []).length ? '' : 'disabled'}>⬇ Fotos y anexos de checklist en .zip (${I.fotos.length} fotos · ${(I.checklists || []).length} anexos)</button>
+    <p class="pie">Las fotos se nombran Equipo_número_Responsable (ej.: Inv 1.01_1_Milton Godinez.jpg) y cada equipo con checklist lleva su anexo en PDF en la misma carpeta. Una fila por tarea y por día; las tareas de varios equipos salen en una sola fila con el avance (por ejemplo, 38 de 38 equipos). Correctivos de la semana: ${I.correctivos.length}.</p>`, { atras: '#/mas' });
 }
 
 async function informeExcel() {
@@ -1446,31 +1447,140 @@ async function informePDF() {
   registrarDescarga('garantias_pdf', E.pestana);
 }
 
+const nombreArchivo = t => String(t || '').replace(/[\\/:*?"<>|]/g, '-').replace(/\s+/g, ' ').trim();
+
 async function informeZip(btn) {
   const I = S._informe, E = etiquetaSemana(I);
   await cargarScript('./vendor/jszip.min.js');
-  const zip = new JSZip(), periodo = E.pestana, cuenta = {};
-  let hechas = 0, fallas = 0;
-  for (let i = 0; i < I.fotos.length; i += 100) {
-    const lote = I.fotos.slice(i, i + 100);
-    const { data, error } = await sb.storage.from(BUCKET).createSignedUrls(lote.map(f => f.ruta), 3600);
+  const CH = I.checklists || [];
+  if (CH.length) { await cargarScript('./vendor/jspdf.umd.min.js'); await cargarScript('./vendor/jspdf.plugin.autotable.min.js'); }
+  const zip = new JSZip(), periodo = E.pestana, cuenta = {}, fotosDe = {};
+  const carpeta = x => `${x.item}/${periodo}/${x.ubicacion}/${nombreArchivo(x.equipo || x.item)}`;
+  // firmar todas las rutas: fotos y firmas de los técnicos
+  const rutas = [...I.fotos.map(f => f.ruta), ...CH.map(c => c.firma_ruta).filter(Boolean)];
+  const urls = {};
+  for (let i = 0; i < rutas.length; i += 100) {
+    const { data, error } = await sb.storage.from(BUCKET).createSignedUrls(rutas.slice(i, i + 100), 3600);
     if (error) throw error;
-    const urls = Object.fromEntries(data.map(d => [d.path, d.signedUrl]));
-    await Promise.all(lote.map(async f => {
-      try {
-        const b = await (await fetch(urls[f.ruta])).blob();
-        const base = `${f.item}/${periodo}/${f.ubicacion}/${(f.equipo || f.item).replace(/[\\/:*?"<>|]/g, '-')}`;
-        cuenta[base] = (cuenta[base] || 0) + 1;
-        zip.file(`${base}_${cuenta[base]}.${f.ruta.endsWith('.png') ? 'png' : 'jpg'}`, b);
-      } catch { fallas++; }
-      hechas++; if (btn) btn.textContent = `Descargando fotos… ${hechas}/${I.fotos.length}`;
+    data.forEach(d => { if (d.signedUrl) urls[d.path] = d.signedUrl; });
+  }
+  let hechas = 0, fallas = 0;
+  const total = I.fotos.length + CH.length;
+  // fotos: <Equipo o Item>_<n>_<Responsable>.jpg
+  for (let i = 0; i < I.fotos.length; i += 50) {
+    await Promise.all(I.fotos.slice(i, i + 50).map(async f => {
+      const base = carpeta(f);
+      const n = cuenta[base] = (cuenta[base] || 0) + 1;
+      const nombre = `${base}_${n}${f.responsable ? '_' + nombreArchivo(f.responsable) : ''}.${f.ruta.endsWith('.png') ? 'png' : 'jpg'}`;
+      (fotosDe[f.ejecucion] = fotosDe[f.ejecucion] || []).push(nombre.split('/').pop());
+      try { zip.file(nombre, await (await fetch(urls[f.ruta])).blob()); } catch { fallas++; }
+      hechas++; if (btn) btn.textContent = `Descargando… ${hechas}/${total}`;
     }));
+  }
+  // anexos: <Equipo o Item>_checklist_<Responsable>.pdf
+  const usados = {};
+  for (const c of CH) {
+    const base = `${carpeta(c)}_checklist${c.responsable ? '_' + nombreArchivo(c.responsable) : ''}`;
+    const k = usados[base] = (usados[base] || 0) + 1;
+    try {
+      const firma = c.firma_ruta && urls[c.firma_ruta] ? await imagenDataURL(urls[c.firma_ruta]) : null;
+      zip.file(`${base}${k > 1 ? '_' + k : ''}.pdf`, anexoChecklistPDF(c, E, fotosDe[c.ejecucion] || [], firma));
+    } catch (e) { console.error(e); fallas++; }
+    hechas++; if (btn) btn.textContent = `Descargando… ${hechas}/${total}`;
   }
   if (btn) btn.textContent = 'Comprimiendo…';
   const blob = await zip.generateAsync({ type: 'blob' });
-  descargarBlob(blob, `Fotos ${periodo}.zip`);
+  descargarBlob(blob, `Fotos y anexos ${periodo}.zip`);
   registrarDescarga('garantias_fotos_zip', periodo);
-  if (fallas) toast(`${fallas} fotos no se pudieron descargar`, 'error');
+  if (fallas) toast(`${fallas} archivos no se pudieron incluir`, 'error');
+}
+
+function puntosAnexo(c) {     // los puntos que tocaban en esa visita + los que tengan respuesta
+  const P = c.puntos || [], fr = new Set([...(c.frecuencias || []), 'Por trabajo', '']);
+  const ap = P.filter(p => !p.frecuencia || fr.has(p.frecuencia));
+  const base = ap.length ? ap : P;
+  return P.filter(p => base.includes(p) || p.respondido);
+}
+function valorPunto(p) {
+  if (!p.respondido) return 'Sin dato';
+  if (p.no_aplica) return 'N/A';
+  if (p.tipo === 'marca') return p.marca === true ? 'Completo' : p.marca === false ? 'Incompleto' : 'Sin dato';
+  if (p.tipo === 'numero') return p.valor_numero == null ? 'Sin dato' : `${p.valor_numero}${p.unidad ? ' ' + p.unidad : ''}`;
+  return p.valor_texto || 'Sin dato';
+}
+// la fuente del PDF no tiene Ω, ≤, ≥…: se cambian por equivalentes legibles
+const PDF_CAR = { 'Ω': 'ohm', '≤': '<=', '≥': '>=', '≈': '~', '±': '+/-', '→': '->', '✓': 'OK', '✕': 'X', '’': "'", '“': '"', '”': '"' };
+const pdfLimpio = o => typeof o === 'string' ? o.replace(/[Ω≤≥≈±→✓✕’“”]/g, m => PDF_CAR[m]).replace(/[^\x00-\xFF–—…·°]/g, '')
+  : Array.isArray(o) ? o.map(pdfLimpio) : o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, pdfLimpio(v)])) : o;
+function anexoChecklistPDF(c, E, fotos, firma) {
+  const { jsPDF } = window.jspdf;
+  c = pdfLimpio(c);
+  const doc = new jsPDF({ unit: 'mm', format: 'letter', orientation: 'portrait' });
+  const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
+  const AZUL = [31, 58, 95];
+  const enc = () => {
+    doc.setFillColor(217, 217, 217); doc.rect(0, 0, W, 12, 'F');
+    doc.setTextColor(51, 63, 80); doc.setFontSize(9); doc.setFont('helvetica', 'bold');
+    doc.text(`Anexo de checklist · PFV Horus III · S${E.cc} contrato (${E.rango})`, 10, 7.8);
+    doc.setFont('helvetica', 'normal'); doc.text('Generado con O&M Horus III', W - 10, 7.8, { align: 'right' });
+  };
+  enc();
+  doc.setTextColor(...AZUL); doc.setFont('helvetica', 'bold'); doc.setFontSize(14);
+  doc.text(`${c.equipo || c.item} · ${c.checklist}${c.version ? ' (v' + c.version + ')' : ''}`, 10, 22);
+  const fh = t => t ? new Date(t).toLocaleString('es-GT', { timeZone: 'America/Guatemala', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+  const aprob = c.aprobacion === 'Aprobada' ? `${c.aprobador || ''}${c.aprobado_en ? ' · ' + fh(c.aprobado_en) : ''}` : 'Pendiente de aprobación';
+  const datos = [
+    ['Visita', `${c.item} · ${c.actividad}`], ['Equipo / Ubicación', `${c.equipo || '—'} · ${c.ubicacion}`],
+    ['Responsable de la ejecución', c.responsable || ''], ['Fecha de ejecución', `${c.inicio ? fh(c.inicio) + ' a ' : ''}${fh(c.fin)}`],
+    ['Resultado', c.resultado || ''], ['Aprobación', aprob],
+    ...(c.correctivos ? [['Correctivos abiertos', c.correctivos]] : []),
+    ...(c.nota_tardio ? [['Registro tardío', c.nota_tardio]] : []),
+    ...(c.corregido ? [['Corrección del administrador', `${c.corregido.por || ''} · ${fh(c.corregido.en)} · ${c.corregido.motivo || ''}`]] : []),
+  ];
+  doc.autoTable({ startY: 26, theme: 'plain', body: datos, margin: { left: 10, right: 10 },
+    styles: { fontSize: 9, cellPadding: 1.2 }, columnStyles: { 0: { cellWidth: 52, fontStyle: 'bold', textColor: AZUL } },
+    didParseCell: d => { if (d.column.index === 1 && d.row.raw[0] === 'Resultado' && d.cell.raw === 'No OK') { d.cell.styles.textColor = [192, 0, 0]; d.cell.styles.fontStyle = 'bold'; } } });
+  const P = puntosAnexo(c);
+  const nc = P.filter(p => p.conforme === false).length, na = P.filter(p => p.no_aplica).length, sd = P.filter(p => !p.respondido).length;
+  doc.setFontSize(9); doc.setTextColor(80); doc.setFont('helvetica', 'normal');
+  doc.text(`${P.length} puntos · ${nc} fuera de criterio / incompletos · ${na} N/A${sd ? ` · ${sd} sin dato` : ''}`, 10, doc.lastAutoTable.finalY + 6);
+  doc.autoTable({
+    startY: doc.lastAutoTable.finalY + 9, theme: 'grid', margin: { top: 16, left: 10, right: 10, bottom: 14 },
+    head: [['N°', 'Punto de inspección', 'Frec.', 'Criterio', 'Resultado']],
+    body: P.map(p => [p.numero, p.actividad, p.frecuencia || '',
+      [p.min != null ? `>= ${p.min}` : '', p.max != null ? `<= ${p.max}` : ''].filter(Boolean).join(' y ') + (p.min != null || p.max != null ? (p.unidad ? ' ' + p.unidad : '') : ''),
+      valorPunto(p)]),
+    styles: { fontSize: 7.5, cellPadding: 1.3, overflow: 'linebreak', valign: 'top', lineColor: [191, 191, 191], lineWidth: .1 },
+    headStyles: { fillColor: AZUL, textColor: 255, fontStyle: 'bold' },
+    columnStyles: { 0: { cellWidth: 9, halign: 'center' }, 1: { cellWidth: 110 }, 2: { cellWidth: 20 }, 3: { cellWidth: 22 }, 4: { cellWidth: 34, fontStyle: 'bold' } },
+    didParseCell: d => {
+      if (d.section !== 'body') return;
+      const p = P[d.row.index];
+      if (p.conforme === false) { d.cell.styles.fillColor = [253, 236, 236]; if (d.column.index === 4) d.cell.styles.textColor = [192, 0, 0]; }
+      else if (d.column.index === 4 && (p.no_aplica || !p.respondido)) d.cell.styles.textColor = [110, 110, 110];
+    },
+    didDrawPage: () => enc(),
+  });
+  let y = doc.lastAutoTable.finalY + 8;
+  const asegurar = h => { if (y + h > H - 14) { doc.addPage(); enc(); y = 20; } };
+  const bloque = (tit, txt) => {
+    const lineas = doc.splitTextToSize(txt, W - 20);
+    asegurar(8 + lineas.length * 4.2);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.setTextColor(...AZUL); doc.text(tit, 10, y); y += 5;
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(40); doc.text(lineas, 10, y); y += lineas.length * 4.2 + 4;
+  };
+  bloque('Observaciones del técnico', c.observaciones || 'Sin observaciones.');
+  bloque('Evidencia fotográfica', fotos.length ? `${fotos.length} foto${fotos.length > 1 ? 's' : ''} en esta misma carpeta: ${fotos.join(', ')}` : 'Sin fotos.');
+  asegurar(40);
+  doc.setDrawColor(150); doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(40);
+  if (firma) { try { doc.addImage(firma, 'PNG', 14, y, 70, 21); } catch { } }
+  doc.line(12, y + 23, 92, y + 23); doc.line(W - 92, y + 23, W - 12, y + 23);
+  doc.text(`Ejecutó: ${c.responsable || ''}`, 12, y + 28);
+  if (c.aprobacion === 'Aprobada') { doc.setFont('helvetica', 'bold'); doc.text(c.aprobador || '', W - 52, y + 18, { align: 'center' }); doc.setFont('helvetica', 'normal'); }
+  doc.text(c.aprobacion === 'Aprobada' ? `Aprobó: ${c.aprobador || ''} · ${fh(c.aprobado_en)}` : 'Aprobación: pendiente', W - 92, y + 28);
+  const tot = doc.getNumberOfPages();
+  for (let i = 1; i <= tot; i++) { doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120); doc.text(`${c.equipo || c.item} · Página ${i} de ${tot}`, W - 10, H - 6, { align: 'right' }); }
+  return doc.output('blob');
 }
 
 document.addEventListener('change', ev => { if (ev.target.dataset?.act === 'inf-semana') { S.infSemana = +ev.target.value; render(); } });
