@@ -52,7 +52,7 @@ async function descargar() {
   const { anio, semana } = S.semana;
   const [t, c, i, e, p, r, a, pe, co, pa, mx, ar] = await Promise.all([
     sb.from('tareas_plan').select('id,codigo,seccion,actividad,frecuencia,veces_semana,area_id,responsable_texto,asignacion,tipo_equipo,checklist_id,acepta_captura,cubierta_por,ruta,semanas').eq('activo', true),
-    sb.from('checklists').select('id,codigo,nombre,tipo_equipo,notas').eq('activo', true),
+    sb.from('checklists').select('id,codigo,nombre,tipo_equipo,notas,version,activo'),   // también las versiones anteriores, para el historial
     sb.from('checklist_items').select('*').order('numero'),
     sb.from('equipos').select('id,codigo,tipo,ubicacion_id,grupo').eq('activo', true),
     sb.from('programacion').select('*')
@@ -350,11 +350,18 @@ function vistaVisita(key) {
     </div>`, { atras: '#/semana' });
 }
 
-function itemsAplicables(chk, p) {
-  const fr = new Set([...(p.frecuencias || []), 'Por trabajo', '']);
-  const its = chk.items.filter(i => !i.frecuencia || fr.has(i.frecuencia));
-  return its.length ? its : chk.items;
+// Periodo de cada frecuencia (en días aprox.). Una visita incluye los puntos de su frecuencia
+// o más frecuentes: la anual lleva todo; la trimestral, trimestrales, mensuales, continuos…
+const PERIODO_FREC = { 'Continuo': 0, 'Diario': 1, '3 veces por semana': 2, '2 veces por semana': 3, 'Semanal': 7, 'Quincenal': 15,
+  'Mensual': 30, 'Bimestral': 60, 'Trimestral': 91, 'Cuatrimestral': 120, 'Semestral': 182, 'Anual': 365, '2 Años': 730, '3 Años': 1095, '5 Años': 1825 };
+const periodoFrec = f => PERIODO_FREC[Object.keys(PERIODO_FREC).find(k => k.toLowerCase() === String(f || '').trim().toLowerCase())];
+function puntosDeVisita(items, frecuencias) {
+  const tope = Math.max(...(frecuencias || []).map(periodoFrec).filter(x => x != null));
+  if (!isFinite(tope)) return items;                       // visita sin frecuencia conocida: todos
+  const its = items.filter(i => { const d = periodoFrec(i.frecuencia); return d == null || d <= tope; });   // "Por trabajo" y sin frecuencia: siempre
+  return its.length ? its : items;
 }
+function itemsAplicables(chk, p) { return puntosDeVisita(chk.items, p.frecuencias); }
 
 function campoItem(i, r = {}) {
   r = r || {};
@@ -420,7 +427,7 @@ async function vistaTarea(id) {
     <p class="meta">${esc(t.frecuencia)}${p.veces_semana > 1 ? '' : ''}${t.veces_semana > 1 ? ` · registro ${p.repeticion} de ${t.veces_semana}` : ''}${p.asignado_a === S.yo.id ? ' · asignada a usted' : ''}</p>
     ${hecho ? `<div class="aviso ok">Esta tarea ya está registrada${p._local ? ' (pendiente de sincronizar)' : ''}.</div>` : `
     ${puedeTomar ? `<button class="btn" data-act="tomar" data-id="${p.id}">Tomar esta tarea</button>` : ''}
-    ${chk ? `<h2>${esc(chk.nombre)}</h2>
+    ${chk ? `<h2>${esc(chk.nombre)}${chk.version ? ` <small>(v${esc(chk.version)})</small>` : ""}</h2>
       ${chk.notas ? `<details class="notas"><summary>Notas de seguridad e instrucciones</summary><p>${esc(chk.notas)}</p></details>` : ''}
       <div id="items">${items.map(i => campoItem(i, B.respuestas[i.id])).join('')}</div>` : ''}
     <h2>Resultado</h2>
@@ -640,7 +647,8 @@ async function vistaEjecucion(id) {
   if (error || !e) return marco('Registro', `<p class="err">${esc(error?.message || 'No encontrado')}</p>`);
   await progPorIds([e.programacion_id]);
   const p = S.prog.find(x => x.id === e.programacion_id), t = tarea(p), q = equipo(p);
-  const chk = t.checklist_id ? S.checklists.get(t.checklist_id) : null;
+  const chkId = e.checklist_id || t.checklist_id;          // el checklist con que se hizo el registro
+  const chk = chkId ? S.checklists.get(chkId) : null;
   const urls = await urlsFirmadas([...(e.evidencias || []).map(v => v.ruta), e.firma_ruta].filter(Boolean));
   const resp = new Map((e.checklist_respuestas || []).map(r => [r.item_id, r]));
   const valor = (i, r) => !r ? '<span class="meta">Sin dato</span>' : r.no_aplica ? 'N/A' : i.tipo_dato === 'marca' ? (r.marca ? 'Completo' : 'Incompleto')
@@ -672,7 +680,7 @@ async function vistaEjecucion(id) {
         <label class="add">🖼<span>Archivo / galería</span><input type="file" accept="image/*" multiple data-act="ex-foto" hidden></label></div>
       ${X.fotos.length ? `<button class="btn primary" data-act="ex-guardar" data-id="${e.id}">Guardar ${X.fotos.length} foto${X.fotos.length > 1 ? 's' : ''}</button>` : ''}
     </details>` : ''}
-    ${chk ? `<h2>${esc(chk.nombre)}</h2><table class="tabla">${itemsRegistro(chk, p, resp).map(i => { const r = resp.get(i.id);
+    ${chk ? `<h2>${esc(chk.nombre)}${chk.version ? ` <small>(v${esc(chk.version)})</small>` : ""}</h2><table class="tabla">${itemsRegistro(chk, p, resp).map(i => { const r = resp.get(i.id);
       return `<tr class="${r?.conforme === false ? 'nc' : ''}"><td>${i.numero}</td><td>${esc(i.actividad)}</td><td>${valor(i, r)}</td></tr>`; }).join('')}</table>` : ''}
     ${S.yo.es_admin && chk && !e.anulada ? bloqueCorreccion(e, t, chk, resp, p) : ''}
     ${e.firma_ruta && urls[e.firma_ruta] ? `<h2>Firma</h2><img class="firma" src="${urls[e.firma_ruta]}" alt="Firma">` : ''}
@@ -1496,9 +1504,7 @@ async function informeZip(btn) {
 }
 
 function puntosAnexo(c) {     // los puntos que tocaban en esa visita + los que tengan respuesta
-  const P = c.puntos || [], fr = new Set([...(c.frecuencias || []), 'Por trabajo', '']);
-  const ap = P.filter(p => !p.frecuencia || fr.has(p.frecuencia));
-  const base = ap.length ? ap : P;
+  const P = c.puntos || [], base = puntosDeVisita(P, c.frecuencias);
   return P.filter(p => base.includes(p) || p.respondido);
 }
 function valorPunto(p) {
