@@ -287,3 +287,9 @@ button.mini { padding: 2px 8px; font-size: 12px; }
   body.pc .ot-cab .btn { flex: 1; margin: 0; }
   body.pc .vista-ot { float: none; margin: 0; flex: 0 0 auto; }
 }
+/* 0.18 checklist: N/A y puntos sin llenar */
+.seg button.na { flex: 0 0 64px; }
+.seg.na1 { margin: 0; flex: 0 0 auto; }
+.seg button.na.on { background: #5f6368; border-color: #5f6368; color: #fff; }
+.ck.falta { background: #fff6e0; border-left: 4px solid #e0a100; padding-left: 8px; }
+.num input:disabled { background: #f1f1f1; }

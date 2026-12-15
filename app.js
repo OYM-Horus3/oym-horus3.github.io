@@ -123,7 +123,7 @@ async function sincronizar() {
           if (item.respuestas?.length) {
             const { error: e2 } = await sb.from('checklist_respuestas').upsert(
               item.respuestas.map(r => ({ ejecucion_id: item.ejecucion_id, item_id: r.item_id, marca: r.marca ?? null,
-                valor_numero: r.valor_numero ?? null, valor_texto: r.valor_texto ?? null })),
+                valor_numero: r.valor_numero ?? null, valor_texto: r.valor_texto ?? null, no_aplica: !!r.no_aplica })),
               { onConflict: 'ejecucion_id,item_id' });
             if (e2) throw e2;
           }
@@ -357,23 +357,33 @@ function itemsAplicables(chk, p) {
 }
 
 function campoItem(i, r = {}) {
-  const nc = r.nc ? ' nc' : '';
+  r = r || {};
+  const nc = r.nc && !r.no_aplica ? ' nc' : '', na = !!r.no_aplica;
+  const bNA = `<button type="button" class="na ${na ? 'on' : ''}" data-act="ck-na" data-item="${i.id}">N/A</button>`;
   let ctrl = '';
   if (i.tipo_dato === 'marca') {
     ctrl = `<div class="seg" data-item="${i.id}" data-campo="marca">
-      <button type="button" class="${r.marca === true ? 'on ok' : ''}" data-val="true">Completo</button>
-      <button type="button" class="${r.marca === false ? 'on bad' : ''}" data-val="false">Incompleto</button></div>`;
+      <button type="button" class="${!na && r.marca === true ? 'on ok' : ''}" data-val="true">Completo</button>
+      <button type="button" class="${!na && r.marca === false ? 'on bad' : ''}" data-val="false">Incompleto</button>${bNA}</div>`;
   } else if (i.tipo_dato === 'numero') {
     const crit = [i.criterio_min != null ? `≥ ${i.criterio_min}` : '', i.criterio_max != null ? `≤ ${i.criterio_max}` : ''].filter(Boolean).join(' y ');
-    ctrl = `<div class="num"><input type="number" inputmode="decimal" step="any" data-item="${i.id}" data-campo="valor_numero" value="${r.valor_numero ?? ''}">
-      <span>${esc(i.unidad || '')}</span>${crit ? `<small>Criterio: ${esc(crit)} ${esc(i.unidad || '')}</small>` : ''}</div>`;
+    ctrl = `<div class="num"><input type="number" inputmode="decimal" step="any" data-item="${i.id}" data-campo="valor_numero" value="${na ? '' : r.valor_numero ?? ''}" ${na ? 'disabled placeholder="No aplica"' : ''}>
+      <span>${esc(i.unidad || '')}</span><div class="seg na1">${bNA}</div>${crit ? `<small>Criterio: ${esc(crit)} ${esc(i.unidad || '')}</small>` : ''}</div>`;
   } else if (i.tipo_dato === 'opcion') {
     ctrl = `<div class="seg" data-item="${i.id}" data-campo="valor_texto">${(i.opciones || []).map(o =>
-      `<button type="button" class="${r.valor_texto === o ? 'on' : ''}" data-val="${esc(o)}">${esc(o)}</button>`).join('')}</div>`;
+      `<button type="button" class="${!na && r.valor_texto === o ? 'on' : ''}" data-val="${esc(o)}">${esc(o)}</button>`).join('')}${bNA}</div>`;
   } else {
-    ctrl = `<input type="text" data-item="${i.id}" data-campo="valor_texto" value="${esc(r.valor_texto ?? '')}" placeholder="${esc(i.etiqueta || '')}">`;
+    ctrl = `<div class="num"><input type="text" data-item="${i.id}" data-campo="valor_texto" value="${na ? '' : esc(r.valor_texto ?? '')}" placeholder="${na ? 'No aplica' : esc(i.etiqueta || '')}" ${na ? 'disabled' : ''}><div class="seg na1">${bNA}</div></div>`;
   }
   return `<div class="ck${nc}" id="ck-${i.id}"><div class="ckq"><span class="n">${i.numero}</span>${esc(i.actividad)}</div>${ctrl}</div>`;
+}
+
+function puntoLleno(i, r) {
+  if (!r) return false;
+  if (r.no_aplica) return true;
+  if (i.tipo_dato === 'marca') return r.marca === true || r.marca === false;
+  if (i.tipo_dato === 'numero') return r.valor_numero !== undefined && r.valor_numero !== null && String(r.valor_numero).trim() !== '';
+  return r.valor_texto !== undefined && r.valor_texto !== null && String(r.valor_texto).trim() !== '';
 }
 
 function evaluarNC(i, r) {
@@ -451,14 +461,18 @@ async function guardarRegistro() {
   const p = S.prog.find(x => x.id === B.programacion_id);
   const t = tarea(p);
   const chk = t.checklist_id ? S.checklists.get(t.checklist_id) : null;
+  if (chk) {
+    const faltan = itemsAplicables(chk, p).filter(i => !puntoLleno(i, B.respuestas[i.id]));
+    if (faltan.length) {
+      document.querySelectorAll('.ck.falta').forEach(x => x.classList.remove('falta'));
+      faltan.forEach(i => document.getElementById('ck-' + i.id)?.classList.add('falta'));
+      document.getElementById('ck-' + faltan[0].id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return toast(`Faltan ${faltan.length} punto${faltan.length > 1 ? 's' : ''} del checklist: llénelos o marque N/A`, 'error');
+    }
+  }
   if (!B.resultado) return toast('Seleccione el resultado: OK, No OK o N/A', 'error');
   if (!B.fotos.length) return toast('Agregue al menos 1 foto de evidencia', 'error');
   if (chk) {
-    const faltan = itemsAplicables(chk, p).filter(i => i.tipo_dato === 'marca' && B.respuestas[i.id]?.marca === undefined);
-    if (faltan.length) {
-      document.getElementById('ck-' + faltan[0].id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      return toast(`Faltan ${faltan.length} puntos del checklist por marcar`, 'error');
-    }
     if (!B.firmaImg) return toast('Falta la firma del técnico', 'error');
   }
   const ejecucion_id = uuid();
@@ -474,7 +488,7 @@ async function guardarRegistro() {
     ejecucion_id, programacion_id: p.id, anio: p.anio, semana: p.semana_iso,
     inicio: B.inicio, fin: new Date().toISOString(), resultado: B.resultado, observaciones: B.observaciones,
     gps, fotos: B.fotos, firma,
-    respuestas: Object.entries(B.respuestas).map(([item_id, r]) => ({ item_id: Number(item_id), marca: r.marca, valor_numero: r.valor_numero === '' ? null : r.valor_numero, valor_texto: r.valor_texto })),
+    respuestas: Object.entries(B.respuestas).map(([item_id, r]) => r.no_aplica ? { item_id: Number(item_id), no_aplica: true } : ({ item_id: Number(item_id), marca: r.marca, valor_numero: r.valor_numero === '' ? null : r.valor_numero, valor_texto: r.valor_texto === '' ? null : r.valor_texto })),
   });
   p.estado = 'Ejecutada'; p._local = true; p.asignado_a = p.asignado_a || S.yo.id;
   S.borrador = null;
@@ -622,14 +636,14 @@ async function vistaAprobar() {
 async function vistaEjecucion(id) {
   if (!online()) return necesitaRed('Registro');
   const { data: e, error } = await sb.from('ejecuciones')
-    .select('*,evidencias(id,ruta,tipo,tomada_en,agregada,subida_por,creado_en),checklist_respuestas(item_id,marca,valor_numero,valor_texto,conforme)').eq('id', id).maybeSingle();
+    .select('*,evidencias(id,ruta,tipo,tomada_en,agregada,subida_por,creado_en),checklist_respuestas(item_id,marca,valor_numero,valor_texto,no_aplica,conforme)').eq('id', id).maybeSingle();
   if (error || !e) return marco('Registro', `<p class="err">${esc(error?.message || 'No encontrado')}</p>`);
   await progPorIds([e.programacion_id]);
   const p = S.prog.find(x => x.id === e.programacion_id), t = tarea(p), q = equipo(p);
   const chk = t.checklist_id ? S.checklists.get(t.checklist_id) : null;
   const urls = await urlsFirmadas([...(e.evidencias || []).map(v => v.ruta), e.firma_ruta].filter(Boolean));
   const resp = new Map((e.checklist_respuestas || []).map(r => [r.item_id, r]));
-  const valor = (i, r) => !r ? '—' : i.tipo_dato === 'marca' ? (r.marca ? 'Completo' : 'Incompleto')
+  const valor = (i, r) => !r ? '<span class="meta">Sin dato</span>' : r.no_aplica ? 'N/A' : i.tipo_dato === 'marca' ? (r.marca ? 'Completo' : 'Incompleto')
     : i.tipo_dato === 'numero' ? `${r.valor_numero ?? '—'} ${esc(i.unidad || '')}` : esc(r.valor_texto ?? '—');
   const puede = e.estado_aprob === 'Pendiente' && e.persona_id !== S.yo.id && gestionaArea(t.area_id) && !e.anulada;
   const gestor = gestionaArea(t.area_id) || esJefatura();
@@ -658,9 +672,9 @@ async function vistaEjecucion(id) {
         <label class="add">🖼<span>Archivo / galería</span><input type="file" accept="image/*" multiple data-act="ex-foto" hidden></label></div>
       ${X.fotos.length ? `<button class="btn primary" data-act="ex-guardar" data-id="${e.id}">Guardar ${X.fotos.length} foto${X.fotos.length > 1 ? 's' : ''}</button>` : ''}
     </details>` : ''}
-    ${chk ? `<h2>${esc(chk.nombre)}</h2><table class="tabla">${chk.items.filter(i => resp.has(i.id)).map(i => { const r = resp.get(i.id);
-      return `<tr class="${r.conforme === false ? 'nc' : ''}"><td>${i.numero}</td><td>${esc(i.actividad)}</td><td>${valor(i, r)}</td></tr>`; }).join('')}</table>` : ''}
-    ${S.yo.es_admin && chk && !e.anulada ? bloqueCorreccion(e, t, chk, resp) : ''}
+    ${chk ? `<h2>${esc(chk.nombre)}</h2><table class="tabla">${itemsRegistro(chk, p, resp).map(i => { const r = resp.get(i.id);
+      return `<tr class="${r?.conforme === false ? 'nc' : ''}"><td>${i.numero}</td><td>${esc(i.actividad)}</td><td>${valor(i, r)}</td></tr>`; }).join('')}</table>` : ''}
+    ${S.yo.es_admin && chk && !e.anulada ? bloqueCorreccion(e, t, chk, resp, p) : ''}
     ${e.firma_ruta && urls[e.firma_ruta] ? `<h2>Firma</h2><img class="firma" src="${urls[e.firma_ruta]}" alt="Firma">` : ''}
     ${puede ? `
       <button class="btn primary big" data-act="aprobar-una" data-id="${e.id}">Aprobar</button>
@@ -676,23 +690,29 @@ async function vistaEjecucion(id) {
 }
 
 // ---------------- Corrección del checklist por el administrador (0.17)
-function bloqueCorreccion(e, t, chk, resp) {
+function itemsRegistro(chk, p, resp) {   // puntos que aplicaban + los que tengan respuesta
+  const ap = new Set((p ? itemsAplicables(chk, p) : []).map(i => i.id));
+  return chk.items.filter(i => ap.has(i.id) || resp.has(i.id));
+}
+function bloqueCorreccion(e, t, chk, resp, p) {
   const X = S.extra;
   if (!X.cc) X.cc = { vals: {}, res: e.resultado, motivo: '', abierto: false };
   const C = X.cc;
-  const items = chk.items.filter(i => resp.has(i.id));
+  C.resp = resp;
+  const items = itemsRegistro(chk, p, resp);
   const val = i => C.vals[i.id] ?? resp.get(i.id) ?? {};
   const ctrl = i => {
-    const r = val(i);
+    const r = val(i), na = !!r.no_aplica;
+    const bNA = `<button type="button" data-act="cc-na" data-item="${i.id}" class="na ${na ? 'on' : ''}">N/A</button>`;
     if (i.tipo_dato === 'marca') return `<div class="seg">${[['true', 'Completo', 'ok'], ['false', 'Incompleto', 'bad']].map(([v, l, k]) =>
-      `<button type="button" data-act="cc-val" data-item="${i.id}" data-campo="marca" data-val="${v}" class="${String(r.marca) === v ? 'on ' + k : ''}">${l}</button>`).join('')}</div>`;
+      `<button type="button" data-act="cc-val" data-item="${i.id}" data-campo="marca" data-val="${v}" class="${!na && String(r.marca) === v ? 'on ' + k : ''}">${l}</button>`).join('')}${bNA}</div>`;
     if (i.tipo_dato === 'numero') {
       const crit = [i.criterio_min != null ? `≥ ${i.criterio_min}` : '', i.criterio_max != null ? `≤ ${i.criterio_max}` : ''].filter(Boolean).join(' y ');
-      return `<div class="num"><input type="number" inputmode="decimal" step="any" data-cc-item="${i.id}" value="${r.valor_numero ?? ''}"><span>${esc(i.unidad || '')}</span>${crit ? `<small>Criterio: ${esc(crit)} ${esc(i.unidad || '')}</small>` : ''}</div>`;
+      return `<div class="num"><input type="number" inputmode="decimal" step="any" data-cc-item="${i.id}" value="${na ? '' : r.valor_numero ?? ''}" ${na ? 'disabled placeholder="No aplica"' : ''}><span>${esc(i.unidad || '')}</span><div class="seg na1">${bNA}</div>${crit ? `<small>Criterio: ${esc(crit)} ${esc(i.unidad || '')}</small>` : ''}</div>`;
     }
     if (i.tipo_dato === 'opcion') return `<div class="seg">${(i.opciones || []).map(o =>
-      `<button type="button" data-act="cc-val" data-item="${i.id}" data-campo="valor_texto" data-val="${esc(o)}" class="${r.valor_texto === o ? 'on' : ''}">${esc(o)}</button>`).join('')}</div>`;
-    return `<input type="text" data-cc-item="${i.id}" value="${esc(r.valor_texto ?? '')}">`;
+      `<button type="button" data-act="cc-val" data-item="${i.id}" data-campo="valor_texto" data-val="${esc(o)}" class="${!na && r.valor_texto === o ? 'on' : ''}">${esc(o)}</button>`).join('')}${bNA}</div>`;
+    return `<div class="num"><input type="text" data-cc-item="${i.id}" value="${na ? '' : esc(r.valor_texto ?? '')}" ${na ? 'disabled placeholder="No aplica"' : ''}><div class="seg na1">${bNA}</div></div>`;
   };
   return `<details class="bloque" id="cc-bloque" ${C.abierto ? 'open' : ''}><summary>🛠 Corregir checklist (administrador)</summary>
     <p class="meta">Cambie solo lo que esté mal. El registro no se repite ni cambia su aprobación; el antes y el después quedan en la bitácora y se avisa al técnico. Si un valor queda fuera de criterio o el resultado pasa a No OK se abre el correctivo como en un registro normal.</p>
@@ -706,7 +726,7 @@ function ccLeer() {   // guarda lo escrito antes de volver a dibujar
   const C = S.extra?.cc; if (!C) return;
   C.abierto = !!document.getElementById('cc-bloque')?.open;
   const m = document.getElementById('cc-motivo'); if (m) C.motivo = m.value;
-  document.querySelectorAll('[data-cc-item]').forEach(el => {
+  document.querySelectorAll('[data-cc-item]:not([disabled])').forEach(el => {
     const id = el.dataset.ccItem, campo = el.type === 'number' ? 'valor_numero' : 'valor_texto';
     C.vals[id] = { ...(C.vals[id] || {}), [campo]: el.value };
   });
@@ -717,7 +737,11 @@ document.addEventListener('click', async ev => {
   const C = S.extra.cc; ccLeer();
   if (a.dataset.act === 'cc-val') {
     const v = a.dataset.campo === 'marca' ? a.dataset.val === 'true' : a.dataset.val;
-    C.vals[a.dataset.item] = { ...(C.vals[a.dataset.item] || {}), [a.dataset.campo]: v }; return render();
+    C.vals[a.dataset.item] = { ...(C.vals[a.dataset.item] || {}), [a.dataset.campo]: v, no_aplica: false }; return render();
+  }
+  if (a.dataset.act === 'cc-na') {
+    const id = a.dataset.item, act = !!(C.vals[id] ?? C.resp?.get(Number(id)) ?? {}).no_aplica;
+    C.vals[id] = act ? { no_aplica: false } : { no_aplica: true }; return render();
   }
   if (a.dataset.act === 'cc-res') { C.res = a.dataset.val; return render(); }
   if (a.dataset.act === 'cc-guardar') {
@@ -976,11 +1000,17 @@ document.addEventListener('click', async ev => {
     const campo = seg.dataset.campo, item = seg.dataset.item;
     let val = a.dataset.val;
     if (campo === 'marca') val = val === 'true';
-    if (item) { S.borrador.respuestas[item] = { ...(S.borrador.respuestas[item] || {}), [campo]: val }; }
+    if (item) { S.borrador.respuestas[item] = { ...(S.borrador.respuestas[item] || {}), [campo]: val, no_aplica: false }; }
     else S.borrador[campo] = val;
     return render();
   }
   const act = a.dataset.act;
+  if (act === 'ck-na' && S.borrador?.respuestas) {
+    ev.preventDefault();
+    const i = a.dataset.item, r = S.borrador.respuestas[i] || {};
+    S.borrador.respuestas[i] = r.no_aplica ? {} : { no_aplica: true };
+    return render();
+  }
   if (act === 'guardar') { ev.preventDefault(); a.disabled = true; await guardarRegistro(); a.disabled = false; }
   if (act === 'enviar-correccion') { ev.preventDefault(); if (!S.borrador.fotos.length && !S.borrador.observaciones) return toast('Agregue una foto u observación', 'error'); await enviarCorreccion(); }
   if (act === 'quitar-foto') { S.borrador.fotos = S.borrador.fotos.filter(f => f !== a.dataset.id); await fotos.del(a.dataset.id); render(); }
@@ -1021,7 +1051,8 @@ document.addEventListener('input', ev => {
   if (el.dataset.act === 'filtro-visita') { S._filtroVisita = el.value; return; }
   if (el.dataset.item) {
     const i = el.dataset.item;
-    S.borrador.respuestas[i] = { ...(S.borrador.respuestas[i] || {}), [el.dataset.campo]: el.value };
+    S.borrador.respuestas[i] = { ...(S.borrador.respuestas[i] || {}), [el.dataset.campo]: el.value, no_aplica: false };
+    document.getElementById('ck-' + i)?.classList.remove('falta');
     const p = S.prog.find(x => x.id === S.borrador.programacion_id);
     const it = S.checklists.get(tarea(p).checklist_id)?.items.find(x => String(x.id) === i);
     if (it) {
