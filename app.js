@@ -1790,7 +1790,8 @@ function semaforo(c) {
 }
 S.ot = { tab: 'pend', prio: '', origen: '', resp: '', periodo: '' };
 S.selCorr = new Set();
-const enTabOT = (c, tab) => tab === 'pend' ? ['Abierto', 'En proceso'].includes(c.estado) : tab === 'apr' ? c.estado === 'Por aprobar' : tab === 'ejec' ? c.estado === 'Cerrado' : true;
+const enTabOT = (c, tab) => tab === 'pend' ? ['Abierto', 'En proceso'].includes(c.estado) : tab === 'apr' ? c.estado === 'Por aprobar' : tab === 'ejec' ? c.estado === 'Cerrado' : tab === 'canc' ? c.estado === 'Cancelada' : true;
+const corrAbierto = c => ['Abierto', 'En proceso', 'Por aprobar'].includes(c.estado);
 function htmlBoard(sel) {
   const F = S.ot;
   const desde = F.periodo === '7' ? Date.now() - 7 * 864e5 : F.periodo === '30' ? Date.now() - 30 * 864e5
@@ -1807,7 +1808,7 @@ function htmlBoard(sel) {
   const kanban = esPC() && S.otVista === 'kanban';
   return `<div class="ot-cab">${esPC() ? `<div class="seg vista-ot"><button type="button" data-act="ot-vista" data-val="lista" class="${!kanban ? 'on' : ''}">☰ Lista</button><button type="button" data-act="ot-vista" data-val="kanban" class="${kanban ? 'on' : ''}">▦ Kanban</button></div>` : ''}
     ${puedoReportar() ? '<a class="btn primary" href="#/correctivo-nuevo">➕ Nuevo correctivo (SCADA)</a>' : ''}</div>${chipsArea()}
-    ${kanban ? '' : `<div class="seg filtro">${[['pend', 'Pendientes'], ['apr', 'Por aprobar'], ['ejec', 'Ejecutadas'], ['todas', 'Todas']].map(([v, l]) => `<button type="button" data-act="ot-f" data-k="tab" data-val="${v}" class="${F.tab === v ? 'on' : ''}">${l} (${n(v)})</button>`).join('')}</div>`}
+    ${kanban ? '' : `<div class="seg filtro">${[['pend', 'Pendientes'], ['apr', 'Por aprobar'], ['ejec', 'Ejecutadas'], ['canc', 'Canceladas'], ['todas', 'Todas']].map(([v, l]) => `<button type="button" data-act="ot-f" data-k="tab" data-val="${v}" class="${F.tab === v ? 'on' : ''}">${l} (${n(v)})</button>`).join('')}</div>`}
     <div class="filtros-ot">
       <select class="sel" data-act="ot-sel" data-k="prio"><option value="">Toda prioridad</option>${['Alta', 'Media', 'Baja'].map(p => `<option ${F.prio === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
       <select class="sel" data-act="ot-sel" data-k="origen"><option value="">Todo origen</option><option value="scada" ${F.origen === 'scada' ? 'selected' : ''}>SCADA</option><option value="preventivo" ${F.origen === 'preventivo' ? 'selected' : ''}>Preventivo</option></select>
@@ -1820,7 +1821,7 @@ function htmlBoard(sel) {
       const eqs = etiquetaEquipos(c), chk = puedeAprobarCorr(c) && F.tab === 'apr';
       return `<div class="card pr-${c.prioridad} ${S.selCorr.has(c.id) || c.id === sel ? 'sel' : ''}">${chk ? `<input type="checkbox" class="chk-ot" data-act="ot-chk" data-id="${c.id}" ${S.selCorr.has(c.id) ? 'checked' : ''}>` : ''}
         <a href="#/correctivo/${c.id}" class="ot-link">
-        <div class="row1"><b>${esc(c.numero)}</b>${eqs ? `<span>${esc(eqs)}</span>` : ''}<span class="tag ${c.prioridad === 'Alta' ? 'late' : ''}">${esc(c.prioridad)}</span><span class="tag">${esc(c.estado)}</span>${c.origen === 'scada' ? '<span class="tag">SCADA</span>' : ''}${c.resuelto_remoto ? '<span class="tag ok">Remoto</span>' : ''}${c.reactivaciones ? `<span class="tag">Reactivada ${c.reactivaciones}×</span>` : ''}</div>
+        <div class="row1"><b>${esc(c.numero)}</b>${eqs ? `<span>${esc(eqs)}</span>` : ''}<span class="tag ${c.prioridad === 'Alta' ? 'late' : ''}">${esc(c.prioridad)}</span><span class="tag ${c.estado === 'Cancelada' ? 'late' : ''}">${esc(c.estado)}</span>${c.origen === 'scada' ? '<span class="tag">SCADA</span>' : ''}${c.resuelto_remoto ? '<span class="tag ok">Remoto</span>' : ''}${c.reactivaciones ? `<span class="tag">Reactivada ${c.reactivaciones}×</span>` : ''}</div>
         <div class="act">${c.tipo_falla ? esc(c.tipo_falla) + ' · ' : ''}${esc(c.descripcion)}</div>
         <div class="meta">${fechaHora(c.abierto_en)} · ${esc(S.areas.get(c.area_id)?.nombre || c.area_id)} · ${esc(responsableCorr(c))} ${semaforo(c)}</div>
         ${c.motivo_rechazo && c.estado === 'En proceso' ? `<div class="meta err">Rechazado: ${esc(c.motivo_rechazo)}</div>` : ''}</a></div>`;
@@ -1894,13 +1895,18 @@ async function htmlOTDetalle(c) {
         <textarea id="ot-cierre" rows="3">${esc(c.cierre_observaciones || '')}</textarea>
         <button class="btn" data-act="ot-editar" data-id="${c.id}">Guardar comentario</button>
         <p class="meta">El cambio queda en la bitácora con el texto anterior.</p></details>` : ''}
-    ${c.estado === 'Cerrado' && gestionaCorr(c.area_id) ? `<details class="bloque"><summary>↩ Reactivar correctivo</summary>
+    ${c.estado === 'Cancelada' ? `<p class="aviso err">🚫 Orden cancelada por ${esc(nombre(c.cancelado_por))} el ${fechaHora(c.cancelado_en)}: ${esc(c.motivo_cancelacion || '')}</p>` : ''}
+    ${S.yo.es_admin && ['Abierto', 'En proceso', 'Por aprobar'].includes(c.estado) ? `<details class="bloque"><summary>🚫 Cancelar orden (administrador)</summary>
+        <p class="meta">La orden no se borra: queda en el historial como Cancelada y sale de los pendientes, los indicadores y los avisos. Se avisa al responsable.</p>
+        <label class="lbl">Motivo de la cancelación<textarea id="ot-cancel-mot" rows="2" placeholder="Ej.: orden duplicada con AC-2026-010"></textarea></label>
+        <button class="btn danger" data-act="ot-cancelar" data-id="${c.id}">Cancelar orden</button></details>` : ''}
+    ${(c.estado === 'Cerrado' && gestionaCorr(c.area_id)) || (c.estado === 'Cancelada' && S.yo.es_admin) ? `<details class="bloque"><summary>↩ Reactivar correctivo</summary>
         <label class="lbl">Motivo<textarea id="ot-react-mot" rows="2" placeholder="Ej.: la falla volvió a presentarse"></textarea></label>
         <label class="lbl">Responsable<select class="sel" id="ot-react-resp"><option value="">— Sin asignar —</option>${gente.map(p => `<option value="${p.id}" ${p.id === c.responsable_id ? 'selected' : ''}>${esc(p.nombre)} ${esc(p.apellido)} · ${esc(p.puesto)}</option>`).join('')}</select></label>
         <button class="btn danger" data-act="ot-reactivar" data-id="${c.id}">Reactivar</button></details>` : ''}
     <h2>Repuestos y materiales</h2>
     ${reps.length ? `<table class="tabla t2"><tr><th>Repuesto</th><th>Cant.</th><th>Registró</th><th></th></tr>${reps.map(r => `<tr><td>${esc(r.descripcion)}</td><td>${r.cantidad} ${esc(r.unidad)}</td><td>${esc(nombre(r.persona_id))}</td><td>${r.persona_id === S.yo.id || gestionaCorr(c.area_id) ? `<button type="button" class="mini" data-act="ot-quitar-rep" data-id="${r.id}">✕</button>` : ''}</td></tr>`).join('')}</table>` : '<p class="meta">Sin repuestos registrados.</p>'}
-    ${puedeRep && c.estado !== 'Cerrado' ? `<div class="filtros-ot"><input class="sel" id="rep-desc" placeholder="Repuesto o material"><input class="sel" id="rep-cant" type="number" min="0" step="0.5" placeholder="Cant." style="max-width:90px"><input class="sel" id="rep-uni" placeholder="Unidad" value="unidad" style="max-width:110px"><button class="btn" data-act="ot-rep" data-id="${c.id}">Agregar</button></div>` : ''}
+    ${puedeRep && corrAbierto(c) ? `<div class="filtros-ot"><input class="sel" id="rep-desc" placeholder="Repuesto o material"><input class="sel" id="rep-cant" type="number" min="0" step="0.5" placeholder="Cant." style="max-width:90px"><input class="sel" id="rep-uni" placeholder="Unidad" value="unidad" style="max-width:110px"><button class="btn" data-act="ot-rep" data-id="${c.id}">Agregar</button></div>` : ''}
     <h2>Notas de seguimiento</h2>
     ${notas.length ? notas.map(x => `<div class="nota"><div class="meta"><b>${esc(nombre(x.persona_id))}</b> · ${fechaHora(x.creado_en)}</div><div>${esc(x.texto)}</div>${x.foto && urls[x.foto] ? `<a href="${urls[x.foto]}" target="_blank" rel="noopener"><img class="mini1" src="${urls[x.foto]}" alt=""></a>` : ''}</div>`).join('') : '<p class="meta">Sin notas todavía.</p>'}
     ${!esMonitoreo() ? `<label class="lbl">Nueva nota<textarea id="ot-nota" rows="2" placeholder="Avance, hallazgos, qué falta…">${esc(S.notaOT.texto)}</textarea></label>
@@ -1944,6 +1950,12 @@ document.addEventListener('click', async ev => {
   if (act === 'ot-editar') {
     const t = document.getElementById('ot-cierre').value.trim(); if (!comentarioValido(t)) return toast('Escriba el comentario de cierre (mínimo 10 caracteres)', 'error');
     if (await accionOT(() => sb.rpc('correctivo_editar_cierre', { p_id: id, p_texto: t }), 'Comentario actualizado')) render(); return;
+  }
+  if (act === 'ot-cancelar') {
+    const m = document.getElementById('ot-cancel-mot').value.trim();
+    if (!comentarioValido(m)) return toast('Indique el motivo de la cancelación (mínimo 10 caracteres)', 'error');
+    if (!confirm('¿Cancelar esta orden de trabajo? Se avisará al responsable.')) return;
+    if (await accionOT(() => sb.rpc('correctivo_cancelar', { p_id: id, p_motivo: m }), 'Orden cancelada')) render(); return;
   }
   if (act === 'ot-reactivar') {
     const m = document.getElementById('ot-react-mot').value.trim(); if (!m) return toast('Indique el motivo', 'error');
@@ -2007,7 +2019,7 @@ async function vistaScadaNuevo() {
   S.scN ||= { eqs: [], q: '', tipoEq: '', tipo: '', otro: '', alarma: '', inicio: aLocalGT(Date.now()), prio: 'Media', area: 'MANTO', resp: '', desc: '', agrupar: null, fotos: [] };
   const N = S.scN;
   const agrupar = N.agrupar ?? (N.tipo === 'Falla de comunicación');
-  const abiertos = S.correctivos.filter(c => c.estado !== 'Cerrado' && equiposCorr(c).some(q => N.eqs.includes(q.id)));
+  const abiertos = S.correctivos.filter(c => corrAbierto(c) && equiposCorr(c).some(q => N.eqs.includes(q.id)));
   const ths = (await Promise.all(N.fotos.map(async fid => { const f = await fotos.get(fid); return f ? `<div class="th"><img src="${URL.createObjectURL(f.blob)}" alt=""><button type="button" data-act="sc-quitar" data-id="${fid}">✕</button></div>` : ''; }))).join('');
   marco('Nuevo correctivo (SCADA)', `
     <h2>Equipos afectados <small>(${N.eqs.length} elegidos)</small></h2>
@@ -2075,7 +2087,7 @@ async function datosInformeScada() {
     .gte('falla_inicio', `${R.desde}T06:00:00Z`).lt('falla_inicio', `${iso(new Date(Date.parse(R.hasta) + 864e5))}T06:00:00Z`).order('falla_inicio');
   if (error) throw error;
   const area = esMonitoreo() && S.yo.monitoreo_area ? S.yo.monitoreo_area : S.filtroArea;
-  return { R, L: data.filter(c => c.origen === 'scada' && (!area || c.area_id === area)) };
+  return { R, L: data.filter(c => c.origen === 'scada' && c.estado !== 'Cancelada' && (!area || c.area_id === area)) };
 }
 const horasFalla = c => (new Date(c.restablecido_en || Date.now()) - new Date(c.falla_inicio)) / 36e5;
 async function informeScadaExcel() {
@@ -2206,7 +2218,7 @@ function htmlScadaDetalle(c) {
     <div class="meta">Inicio: ${fechaHora(c.falla_inicio)} · ${c.restablecido_en ? `Restablecido: ${fechaHora(c.restablecido_en)}` : 'Sin restablecer'} · Duración: <b>${duracion(c.falla_inicio, c.restablecido_en)}</b></div></div>`;
 }
 async function htmlResolverRemoto(c) {
-  if (c.origen !== 'scada' || c.estado === 'Cerrado' || !(soyScada() || gestionaArea(c.area_id))) return '';
+  if (c.origen !== 'scada' || !corrAbierto(c) || !(soyScada() || gestionaArea(c.area_id))) return '';
   if (!S.rr || S.rr.id !== c.id) S.rr = { id: c.id, hora: aLocalGT(Date.now()), obs: '', fotos: [] };
   const X = S.rr;
   const ths = (await Promise.all(X.fotos.map(async fid => { const f = await fotos.get(fid); return f ? `<div class="th"><img src="${URL.createObjectURL(f.blob)}" alt=""><button type="button" data-act="rr-quitar" data-id="${fid}">✕</button></div>` : ''; }))).join('');
