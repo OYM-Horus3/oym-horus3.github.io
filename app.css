@@ -293,3 +293,10 @@ button.mini { padding: 2px 8px; font-size: 12px; }
 .seg button.na.on { background: #5f6368; border-color: #5f6368; color: #fff; }
 .ck.falta { background: #fff6e0; border-left: 4px solid #e0a100; padding-left: 8px; }
 .num input:disabled { background: #f1f1f1; }
+/* 0.22 conjuntos: títulos de bloque */
+.bloque-t { margin: 18px 0 6px; padding: 6px 10px; background: #e6ecf5; color: #1f3a5f; font-size: 15px; border-radius: 6px; }
+.tabla tr.bq td { background: #e6ecf5; color: #1f3a5f; font-weight: 600; }
+.ckq .n { margin-right: .35em; }
+.na-fijo { margin-top: 6px; padding: 8px 12px; border-radius: 8px; background: #eceff3; color: #555; font-weight: 600; font-size: .9rem; }
+.tabla tr.bq td { text-align: left; }
+.cubre { margin-top: 3px; font-size: .8rem; color: #1f6f43; font-weight: 600; }

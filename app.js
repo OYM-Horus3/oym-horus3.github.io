@@ -51,12 +51,12 @@ async function descargar() {
   S.semana = semanaISO();
   const { anio, semana } = S.semana;
   const [t, c, i, e, p, r, a, pe, co, pa, mx, ar] = await Promise.all([
-    sb.from('tareas_plan').select('id,codigo,seccion,actividad,frecuencia,veces_semana,area_id,responsable_texto,asignacion,tipo_equipo,checklist_id,acepta_captura,cubierta_por,ruta,semanas').eq('activo', true),
+    sb.from('tareas_plan').select('id,codigo,seccion,actividad,frecuencia,veces_semana,area_id,responsable_texto,asignacion,tipo_equipo,checklist_id,acepta_captura,cubierta_por,ruta,semanas,duracion_semanas,foto_dias').eq('activo', true),
     sb.from('checklists').select('id,codigo,nombre,tipo_equipo,notas,version,activo'),   // también las versiones anteriores, para el historial
     sb.from('checklist_items').select('*').order('numero'),
     sb.from('equipos').select('id,codigo,tipo,ubicacion_id,grupo').eq('activo', true),
     sb.from('programacion').select('*')
-      .or(`and(anio.eq.${anio},semana_iso.eq.${semana}),estado.eq.Atrasada`).limit(5000),
+      .or(`and(anio.eq.${anio},semana_iso.eq.${semana}),estado.eq.Atrasada,and(estado.eq.Pendiente,fin_ventana.gt.${finSemanaActual()},or(anio.lt.${anio},and(anio.eq.${anio},semana_iso.lt.${semana})))`).limit(5000),   // + ventanas de varias semanas que siguen abiertas
     sb.from('ejecuciones').select('id,programacion_id,resultado,observaciones,motivo_rechazo,aprobado_en,fin')
       .eq('persona_id', yo.id).eq('estado_aprob', 'Rechazada'),
     sb.from('notificaciones').select('*').order('creada_en', { ascending: false }).limit(50),
@@ -75,6 +75,7 @@ async function descargar() {
   S.tareas = new Map(t.data.map(x => [x.id, x]));
   const items = new Map();
   for (const it of i.data) { if (!items.has(it.checklist_id)) items.set(it.checklist_id, []); items.get(it.checklist_id).push(it); }
+  for (const l of items.values()) for (const it of l) it.cubre = l.filter(x => x.igual_a === it.id).map(x => x.tarea_codigo);   // tareas del plan iguales a este punto
   S.checklists = new Map(c.data.map(x => [x.id, { ...x, items: items.get(x.id) || [] }]));
   S.equipos = new Map(e.data.map(x => [x.id, x]));
   // conserva el estado local de lo que aún no sube
@@ -188,6 +189,7 @@ function grupos() {
     x.hechas = x.filas.filter(f => f.estado === 'Ejecutada').length;
     x.total = x.filas.length;
     x.atrasada = x.filas.some(f => f.estado === 'Atrasada');
+    x.fin = x.filas.reduce((m, f) => f.fin_ventana && f.fin_ventana > m ? f.fin_ventana : m, '');
     x.porEquipo = !!x.filas[0].equipo_id;
     x.mia = x.filas.some(f => f.asignado_a === S.yo.id);
     return x;
@@ -307,7 +309,7 @@ function tarjeta(g) {
     <div class="row1"><b>${esc(t.codigo)}</b>${etiquetaDepto(t)}${est}${prog}</div>
     ${rutaLinea(t)}
     <div class="act">${esc(t.actividad)}</div>
-    <div class="meta">${esc(t.frecuencia)}${g.semana !== S.semana.semana ? ` · de S${g.semana}` : ''}</div></a>`;
+    <div class="meta">${esc(t.frecuencia)}${g.semana !== S.semana.semana ? ` · de S${g.semana}` : ''}${!hecho && g.fin && g.fin > finSemanaActual() ? ` · ventana hasta el ${dmy(g.fin)}` : ''}</div></a>`;
 }
 
 function vistaSemana() {
@@ -361,10 +363,24 @@ function puntosDeVisita(items, frecuencias) {
   const its = items.filter(i => { const d = periodoFrec(i.frecuencia); return d == null || d <= tope; });   // "Por trabajo" y sin frecuencia: siempre
   return its.length ? its : items;
 }
-function itemsAplicables(chk, p) { return puntosDeVisita(chk.items, p.frecuencias); }
+// una tarea del plan igual a un punto aprobado que ya está en la visita no se muestra: se llena sola con ese resultado
+const sinIguales = items => items.filter(i => !(i.igual_a && items.some(x => x.id === i.igual_a)));
+function itemsAplicables(chk, p) { return sinIguales(itemsAplicablesTodos(chk, p)); }
+function itemsAplicablesTodos(chk, p) {
+  const apr = chk.items.filter(i => !i.tarea_codigo), plan = chk.items.filter(i => i.tarea_codigo);
+  if (!plan.length) return puntosDeVisita(chk.items, p.frecuencias);
+  return [...(apr.length ? puntosDeVisita(apr, p.frecuencias) : []), ...plan.filter(i => !p.tareas || p.tareas.includes(i.tarea_codigo))];
+}
+// títulos de bloque entre los puntos (conjuntos)
+const conBloques = (items, html) => { let b = null; return items.map(i => { const h = i.bloque && i.bloque !== b ? `<h3 class="bloque-t">${esc(i.bloque)}</h3>` : ''; b = i.bloque || b; return h + html(i); }).join(''); };
+const numPunto = i => i.tarea_codigo || i.numero;
+const cubreHtml = i => i.cubre?.length ? `<div class="cubre">También cubre ${i.cubre.map(esc).join(', ')}</div>` : '';
+const fotoObligatoria = t => !t.foto_dias || t.foto_dias.includes(((new Date().getDay() + 6) % 7) + 1);
+const finSemanaActual = () => { const d = new Date(), w = (d.getDay() + 6) % 7; return new Date(d.getFullYear(), d.getMonth(), d.getDate() - w + 6).toISOString().slice(0, 10); };
 
 function campoItem(i, r = {}) {
   r = r || {};
+  if (i.fijo_na) return `<div class="ck" id="ck-${i.id}"><div class="ckq"><span class="n">${esc(numPunto(i))}</span>${esc(i.actividad)}</div><div class="na-fijo">N/A · no aplica en Horus III</div></div>`;
   const nc = r.nc && !r.no_aplica ? ' nc' : '', na = !!r.no_aplica;
   const bNA = `<button type="button" class="na ${na ? 'on' : ''}" data-act="ck-na" data-item="${i.id}">N/A</button>`;
   let ctrl = '';
@@ -382,10 +398,11 @@ function campoItem(i, r = {}) {
   } else {
     ctrl = `<div class="num"><input type="text" data-item="${i.id}" data-campo="valor_texto" value="${na ? '' : esc(r.valor_texto ?? '')}" placeholder="${na ? 'No aplica' : esc(i.etiqueta || '')}" ${na ? 'disabled' : ''}><div class="seg na1">${bNA}</div></div>`;
   }
-  return `<div class="ck${nc}" id="ck-${i.id}"><div class="ckq"><span class="n">${i.numero}</span>${esc(i.actividad)}</div>${ctrl}</div>`;
+  return `<div class="ck${nc}" id="ck-${i.id}"><div class="ckq"><span class="n">${esc(numPunto(i))}</span>${esc(i.actividad)}${cubreHtml(i)}</div>${ctrl}</div>`;
 }
 
 function puntoLleno(i, r) {
+  if (i.fijo_na) return true;
   if (!r) return false;
   if (r.no_aplica) return true;
   if (i.tipo_dato === 'marca') return r.marca === true || r.marca === false;
@@ -424,19 +441,19 @@ async function vistaTarea(id) {
     ${rutaBloque(t)}
     <p class="act">${esc(t.actividad)}</p>
     <p class="meta">Departamento: ${etiquetaDepto(t)}${jefeArea && S.personas.get(jefeArea) ? ` · Responsable del área: ${esc(nombre(jefeArea))}` : ''}</p>
-    <p class="meta">${esc(t.frecuencia)}${p.veces_semana > 1 ? '' : ''}${t.veces_semana > 1 ? ` · registro ${p.repeticion} de ${t.veces_semana}` : ''}${p.asignado_a === S.yo.id ? ' · asignada a usted' : ''}</p>
+    <p class="meta">${esc(t.frecuencia)}${t.veces_semana > 1 ? ` · registro ${p.repeticion} de ${t.veces_semana}` : ''}${p.asignado_a === S.yo.id ? ' · asignada a usted' : ''}${p.fin_ventana && p.fin_ventana > finSemanaActual() ? ` · disponible hasta el ${dmy(p.fin_ventana)}` : ''}</p>
     ${hecho ? `<div class="aviso ok">Esta tarea ya está registrada${p._local ? ' (pendiente de sincronizar)' : ''}.</div>` : `
     ${puedeTomar ? `<button class="btn" data-act="tomar" data-id="${p.id}">Tomar esta tarea</button>` : ''}
     ${chk ? `<h2>${esc(chk.nombre)}${chk.version ? ` <small>(v${esc(chk.version)})</small>` : ""}</h2>
       ${chk.notas ? `<details class="notas"><summary>Notas de seguridad e instrucciones</summary><p>${esc(chk.notas)}</p></details>` : ''}
-      <div id="items">${items.map(i => campoItem(i, B.respuestas[i.id])).join('')}</div>` : ''}
+      <div id="items">${conBloques(items, i => campoItem(i, B.respuestas[i.id]))}</div>` : ''}
     <h2>Resultado</h2>
     <div class="seg big" data-campo="resultado">
       ${['OK', 'No OK', 'N/A'].map(v => `<button type="button" class="${B.resultado === v ? 'on ' + (v === 'OK' ? 'ok' : v === 'No OK' ? 'bad' : '') : ''}" data-val="${v}">${v}</button>`).join('')}
     </div>
     ${B.resultado === 'No OK' ? '<p class="nota">Se abrirá un aviso correctivo al sincronizar.</p>' : ''}
     <label class="lbl">Observaciones<textarea data-campo="observaciones" rows="3" placeholder="Hallazgos, repuestos, mediciones…">${esc(B.observaciones)}</textarea></label>
-    <h2>Evidencia <small>(mínimo 1 foto)</small></h2>
+    <h2>Evidencia <small>(${fotoObligatoria(t) ? 'mínimo 1 foto' : 'foto opcional hoy: obligatoria los viernes'})</small></h2>
     <div class="fotos">${fotosHtml}
       <label class="add">📷<span>Tomar foto</span><input type="file" accept="image/*" capture="environment" data-act="foto" hidden></label>
       ${t.acepta_captura ? '<label class="add">🖥️<span>Subir captura</span><input type="file" accept="image/*" data-act="captura" hidden></label>' : ''}
@@ -469,6 +486,7 @@ async function guardarRegistro() {
   const t = tarea(p);
   const chk = t.checklist_id ? S.checklists.get(t.checklist_id) : null;
   if (chk) {
+    itemsAplicables(chk, p).filter(i => i.fijo_na).forEach(i => { B.respuestas[i.id] = { no_aplica: true }; });
     const faltan = itemsAplicables(chk, p).filter(i => !puntoLleno(i, B.respuestas[i.id]));
     if (faltan.length) {
       document.querySelectorAll('.ck.falta').forEach(x => x.classList.remove('falta'));
@@ -478,7 +496,7 @@ async function guardarRegistro() {
     }
   }
   if (!B.resultado) return toast('Seleccione el resultado: OK, No OK o N/A', 'error');
-  if (!B.fotos.length) return toast('Agregue al menos 1 foto de evidencia', 'error');
+  if (!B.fotos.length && fotoObligatoria(t)) return toast('Agregue al menos 1 foto de evidencia', 'error');
   if (chk) {
     if (!B.firmaImg) return toast('Falta la firma del técnico', 'error');
   }
@@ -647,6 +665,7 @@ async function vistaEjecucion(id) {
   if (error || !e) return marco('Registro', `<p class="err">${esc(error?.message || 'No encontrado')}</p>`);
   await progPorIds([e.programacion_id]);
   const p = S.prog.find(x => x.id === e.programacion_id), t = tarea(p), q = equipo(p);
+  let bq = null;
   const chkId = e.checklist_id || t.checklist_id;          // el checklist con que se hizo el registro
   const chk = chkId ? S.checklists.get(chkId) : null;
   const urls = await urlsFirmadas([...(e.evidencias || []).map(v => v.ruta), e.firma_ruta].filter(Boolean));
@@ -666,6 +685,7 @@ async function vistaEjecucion(id) {
     <p class="meta">${esc(e.responsable_texto || nombre(e.persona_id))} · ${fechaHora(e.fin)} · Estado: <b>${esc(e.estado_aprob)}</b>${e.historica ? ' · Historial' : ''}${e.registro_tardio ? ' · Registro tardío' : ''}</p>
     <div class="row1"><span class="tag ${e.resultado === 'OK' ? 'ok' : 'late'}">${esc(e.resultado)}</span>
       ${e.lat ? `<a href="https://maps.google.com/?q=${e.lat},${e.lon}" target="_blank" rel="noopener">Ver ubicación GPS</a>` : '<span class="meta">Sin GPS</span>'}</div>
+    ${e.revision_formato && e.estado_aprob === 'Pendiente' ? `<p class="aviso">🔄 Registro pasado al formato de conjuntos: revise y complete las tareas del plan (Corregir checklist) antes de aprobarlo.</p>` : ''}
     ${e.corregido_en ? `<p class="aviso">Checklist corregido por ${esc(nombre(e.corregido_por))} el ${fechaHora(e.corregido_en)}: ${esc(e.motivo_correccion || '')}</p>` : ''}
     ${e.observaciones ? `<p>${esc(e.observaciones)}</p>` : ''}
     ${S.yo.es_admin || soySupOp() || (S.yo.rol === 'jefatura' && gestionaArea(t.area_id)) ? `<details class="bloque"><summary>✏ Editar observaciones</summary>
@@ -681,7 +701,7 @@ async function vistaEjecucion(id) {
       ${X.fotos.length ? `<button class="btn primary" data-act="ex-guardar" data-id="${e.id}">Guardar ${X.fotos.length} foto${X.fotos.length > 1 ? 's' : ''}</button>` : ''}
     </details>` : ''}
     ${chk ? `<h2>${esc(chk.nombre)}${chk.version ? ` <small>(v${esc(chk.version)})</small>` : ""}</h2><table class="tabla">${itemsRegistro(chk, p, resp).map(i => { const r = resp.get(i.id);
-      return `<tr class="${r?.conforme === false ? 'nc' : ''}"><td>${i.numero}</td><td>${esc(i.actividad)}</td><td>${valor(i, r)}</td></tr>`; }).join('')}</table>` : ''}
+      return `${i.bloque && i.bloque !== bq ? `<tr class="bq"><td colspan="3">${esc(bq = i.bloque)}</td></tr>` : ''}<tr class="${r?.conforme === false ? 'nc' : ''}"><td>${esc(numPunto(i))}</td><td>${esc(i.actividad)}${i.igual_a ? ` <span class="meta">(igual al punto ${esc(chk.items.find(x => x.id === i.igual_a)?.numero ?? '')})</span>` : ''}</td><td>${i.fijo_na && !r ? 'N/A' : valor(i, r)}</td></tr>`; }).join('')}</table>` : ''}
     ${S.yo.es_admin && chk && !e.anulada ? bloqueCorreccion(e, t, chk, resp, p) : ''}
     ${e.firma_ruta && urls[e.firma_ruta] ? `<h2>Firma</h2><img class="firma" src="${urls[e.firma_ruta]}" alt="Firma">` : ''}
     ${puede ? `
@@ -699,7 +719,7 @@ async function vistaEjecucion(id) {
 
 // ---------------- Corrección del checklist por el administrador (0.17)
 function itemsRegistro(chk, p, resp) {   // puntos que aplicaban + los que tengan respuesta
-  const ap = new Set((p ? itemsAplicables(chk, p) : []).map(i => i.id));
+  const ap = new Set((p ? itemsAplicablesTodos(chk, p) : []).map(i => i.id));
   return chk.items.filter(i => ap.has(i.id) || resp.has(i.id));
 }
 function bloqueCorreccion(e, t, chk, resp, p) {
@@ -707,7 +727,7 @@ function bloqueCorreccion(e, t, chk, resp, p) {
   if (!X.cc) X.cc = { vals: {}, res: e.resultado, motivo: '', abierto: false };
   const C = X.cc;
   C.resp = resp;
-  const items = itemsRegistro(chk, p, resp);
+  const items = sinIguales(itemsRegistro(chk, p, resp));
   const val = i => C.vals[i.id] ?? resp.get(i.id) ?? {};
   const ctrl = i => {
     const r = val(i), na = !!r.no_aplica;
@@ -724,7 +744,7 @@ function bloqueCorreccion(e, t, chk, resp, p) {
   };
   return `<details class="bloque" id="cc-bloque" ${C.abierto ? 'open' : ''}><summary>🛠 Corregir checklist (administrador)</summary>
     <p class="meta">Cambie solo lo que esté mal. El registro no se repite ni cambia su aprobación; el antes y el después quedan en la bitácora y se avisa al técnico. Si un valor queda fuera de criterio o el resultado pasa a No OK se abre el correctivo como en un registro normal.</p>
-    ${items.map(i => `<div class="ck"><div class="ckq"><span class="n">${i.numero}</span>${esc(i.actividad)}</div>${ctrl(i)}</div>`).join('')}
+    ${conBloques(items.filter(i => !i.fijo_na), i => `<div class="ck"><div class="ckq"><span class="n">${esc(numPunto(i))}</span>${esc(i.actividad)}${cubreHtml(i)}</div>${ctrl(i)}</div>`)}
     <label class="lbl">Resultado</label>
     <div class="seg">${['OK', 'No OK', 'N/A'].map(v => `<button type="button" data-act="cc-res" data-val="${v}" class="${C.res === v ? 'on ' + (v === 'OK' ? 'ok' : v === 'No OK' ? 'bad' : '') : ''}">${v}</button>`).join('')}</div>
     <label class="lbl">Motivo de la corrección<textarea id="cc-motivo" rows="2" placeholder="Ej.: el técnico digitó 45 en lugar de 4.5">${esc(C.motivo)}</textarea></label>
@@ -1504,10 +1524,13 @@ async function informeZip(btn) {
 }
 
 function puntosAnexo(c) {     // los puntos que tocaban en esa visita + los que tengan respuesta
-  const P = c.puntos || [], base = puntosDeVisita(P, c.frecuencias);
+  const P = c.puntos || [], apr = P.filter(p => !p.tarea), plan = P.filter(p => p.tarea);
+  const base = plan.length ? [...(apr.length ? puntosDeVisita(apr, c.frecuencias) : []), ...plan.filter(p => !c.tareas || c.tareas.includes(p.tarea))]
+    : puntosDeVisita(P, c.frecuencias);
   return P.filter(p => base.includes(p) || p.respondido);
 }
 function valorPunto(p) {
+  if (p.fijo_na && (!p.respondido || p.no_aplica)) return 'N/A';
   if (!p.respondido) return 'Sin dato';
   if (p.no_aplica) return 'N/A';
   if (p.tipo === 'marca') return p.marca === true ? 'Completo' : p.marca === false ? 'Incompleto' : 'Sin dato';
@@ -1547,21 +1570,22 @@ function anexoChecklistPDF(c, E, fotos, firma) {
     styles: { fontSize: 9, cellPadding: 1.2 }, columnStyles: { 0: { cellWidth: 52, fontStyle: 'bold', textColor: AZUL } },
     didParseCell: d => { if (d.column.index === 1 && d.row.raw[0] === 'Resultado' && d.cell.raw === 'No OK') { d.cell.styles.textColor = [192, 0, 0]; d.cell.styles.fontStyle = 'bold'; } } });
   const P = puntosAnexo(c);
+  const filasA = []; { let bq = null; for (const p of P) { if (p.bloque && p.bloque !== bq) filasA.push({ b: bq = p.bloque }); filasA.push(p); } }
   const nc = P.filter(p => p.conforme === false).length, na = P.filter(p => p.no_aplica).length, sd = P.filter(p => !p.respondido).length;
   doc.setFontSize(9); doc.setTextColor(80); doc.setFont('helvetica', 'normal');
   doc.text(`${P.length} puntos · ${nc} fuera de criterio / incompletos · ${na} N/A${sd ? ` · ${sd} sin dato` : ''}`, 10, doc.lastAutoTable.finalY + 6);
   doc.autoTable({
     startY: doc.lastAutoTable.finalY + 9, theme: 'grid', margin: { top: 16, left: 10, right: 10, bottom: 14 },
     head: [['N°', 'Punto de inspección', 'Frec.', 'Criterio', 'Resultado']],
-    body: P.map(p => [p.numero, p.actividad, p.frecuencia || '',
+    body: filasA.map(p => p.b ? [{ content: p.b, colSpan: 5, styles: { fillColor: [230, 236, 245], fontStyle: 'bold', textColor: AZUL, halign: 'left' } }] : [p.tarea || p.numero, p.actividad, p.frecuencia || '',
       [p.min != null ? `>= ${p.min}` : '', p.max != null ? `<= ${p.max}` : ''].filter(Boolean).join(' y ') + (p.min != null || p.max != null ? (p.unidad ? ' ' + p.unidad : '') : ''),
       valorPunto(p)]),
     styles: { fontSize: 7.5, cellPadding: 1.3, overflow: 'linebreak', valign: 'top', lineColor: [191, 191, 191], lineWidth: .1 },
     headStyles: { fillColor: AZUL, textColor: 255, fontStyle: 'bold' },
-    columnStyles: { 0: { cellWidth: 9, halign: 'center' }, 1: { cellWidth: 110 }, 2: { cellWidth: 20 }, 3: { cellWidth: 22 }, 4: { cellWidth: 34, fontStyle: 'bold' } },
+    columnStyles: { 0: { cellWidth: 15, halign: 'center' }, 1: { cellWidth: 104 }, 2: { cellWidth: 20 }, 3: { cellWidth: 22 }, 4: { cellWidth: 34, fontStyle: 'bold' } },
     didParseCell: d => {
       if (d.section !== 'body') return;
-      const p = P[d.row.index];
+      const p = filasA[d.row.index]; if (p.b) return;
       if (p.conforme === false) { d.cell.styles.fillColor = [253, 236, 236]; if (d.column.index === 4) d.cell.styles.textColor = [192, 0, 0]; }
       else if (d.column.index === 4 && (p.no_aplica || !p.respondido)) d.cell.styles.textColor = [110, 110, 110];
     },
