@@ -1,3 +1,6 @@
+// O&M Horus III · Control de mantenimiento de la PFV Horus III
+// Autor y desarrollador: Mariano De Jesús Rodríguez Cartajena (Subgerente de O&M, Horus Energy · Grupo Onyx)
+// © 2026 Mariano De Jesús Rodríguez Cartajena. Ver README.md (Autoría y derechos de autor).
 import { CONTRATO_S01 } from './config.js';
 
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

@@ -1,3 +1,6 @@
+// O&M Horus III · Control de mantenimiento de la PFV Horus III
+// Autor y desarrollador: Mariano De Jesús Rodríguez Cartajena (Subgerente de O&M, Horus Energy · Grupo Onyx)
+// © 2026 Mariano De Jesús Rodríguez Cartajena. Ver README.md (Autoría y derechos de autor).
 // Almacenamiento local del teléfono (IndexedDB): datos en caché, cola de envíos y fotos.
 const DB_NAME = 'oym-horus3';
 const DB_VER = 1;

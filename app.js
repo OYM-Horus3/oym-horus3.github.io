@@ -1,3 +1,6 @@
+// O&M Horus III · Control de mantenimiento de la PFV Horus III
+// Autor y desarrollador: Mariano De Jesús Rodríguez Cartajena (Subgerente de O&M, Horus Energy · Grupo Onyx)
+// © 2026 Mariano De Jesús Rodríguez Cartajena. Ver README.md (Autoría y derechos de autor).
 import { createClient } from './vendor/supabase.mjs'; // supabase-js 2.120.0 (incluida en la app para funcionar sin internet)
 import { SUPABASE_URL, SUPABASE_KEY, APP_VERSION, BUCKET, VAPID_PUBLIC, CONTRATO_S01 } from './config.js';
 import { kv, outbox, fotos, borrarTodo } from './local.js';
@@ -271,6 +274,7 @@ function vistaLogin(msg = '') {
     </form>
     <img src="icons/logo-onyx.png" alt="Grupo Onyx" class="logo-pie">
     <p class="ver">v${APP_VERSION}</p>
+    <p class="autor">${AUTORIA.linea}</p>
   </div>`;
   document.getElementById('flogin').onsubmit = async ev => {
     ev.preventDefault();
@@ -596,9 +600,50 @@ function vistaMas() {
     ${esJefatura() ? '<a class="btn" href="#/semana">📋 Mi semana (mis tareas)</a>' : esGestor() ? '<a class="btn" href="#/tablero">📊 Tablero de indicadores</a>' : ''}
     ${esMonitoreo() ? `<p class="meta">Acceso de consulta${S.yo.monitoreo_area ? ' · ' + esc(S.areas.get(S.yo.monitoreo_area)?.nombre || '') : ' · todas las áreas'}${S.yo.acceso_hasta ? ' · vigente hasta ' + S.yo.acceso_hasta.split('-').reverse().join('/') : ''}</p>` : `<a class="btn" href="#/pendientes">Sincronización${S.pendientes ? ` (${S.pendientes} pendientes)` : ''}</a>
     <a class="btn" href="#/rechazados">Mis registros rechazados${S.rechazadas.length ? ` (${S.rechazadas.length})` : ''}</a>`}
+    <a class="btn" href="#/acerca">ℹ️ Acerca de la aplicación</a>
     <button class="btn" data-act="refrescar">Actualizar datos</button>
     <button class="btn" data-act="salir">Cerrar sesión</button>
-    <p class="pie">O&amp;M Horus III v${APP_VERSION} · Horus energy · Grupo Onyx</p>`);
+    <p class="pie">O&amp;M Horus III v${APP_VERSION} · ${AUTORIA.linea}</p>`);
+}
+
+// ------------------------------------------------------------------ AUTORÍA Y ACERCA DE (0.23)
+const AUTORIA = {
+  autor: 'Mariano De Jesús Rodríguez Cartajena',
+  corto: 'Mariano Rodríguez',
+  puesto: 'Subgerente de Operación y Mantenimiento',
+  planta: 'PFV Horus III · Horus Energy · Grupo Onyx',
+  inicio: '2026',
+  linea: 'Desarrollado por Mariano Rodríguez · © 2026'
+};
+// historial de versiones publicadas (lo que la app ha ido sumando)
+const CAMBIOS = [
+  ['0.23.0', '25/12/2026', 'Autoría de la aplicación y pantalla «Acerca de»'],
+  ['0.22.0', '17/12/2026', 'Ejecución por conjuntos, ventanas de varias semanas, puntos iguales checklist–plan y anexo por bloques'],
+  ['0.21.0', '16/12/2026', 'Cancelar órdenes (administrador), equipos nuevos y renumeración del cronograma'],
+  ['0.20.0', '15/12/2026', 'Checklists aprobados por la empresa garante y puntos según la frecuencia de la visita'],
+  ['0.19.0', '15/12/2026', 'Anexo de checklist en PDF y responsable en el nombre de las fotos'],
+  ['0.18.0', '15/12/2026', 'Checklist completo obligatorio con N/A por punto; comentario de cierre mínimo'],
+  ['0.17.0', '15/12/2026', 'Corrección del checklist por el administrador'],
+  ['0.16.0', '13/12/2026', 'Confiabilidad: MTTR, MTBF, disponibilidad y equipos con falla repetida'],
+  ['0.15.0', '13/12/2026', 'Vista para computadora y tablero Kanban de órdenes'],
+  ['0.14.0', '13/12/2026', 'Tablero de órdenes de trabajo, aprobación de correctivos SCADA, repuestos y notas'],
+  ['0.13.0', '12/12/2026', 'Correctivos desde el SCADA, resuelto remoto e informe de fallas'],
+  ['0.12.0', '12/12/2026', 'Roles Monitoreo y SSO, observaciones de seguridad e informe SSO'],
+  ['0.11.0', '12/12/2026', 'Administración de usuarios y áreas de las tareas'],
+  ['0.10.0', '12/12/2026', 'Evidencia adicional, reactivar al técnico y filtro por área'],
+  ['0.1 – 0.9', '2026', 'Cronograma anual, Mi semana, registro con fotos y checklist, aprobación, informe semanal de garantía y funcionamiento sin señal']
+];
+function vistaAcerca() {
+  marco('Acerca de', `
+    <div class="card acerca">
+      <img src="icons/logo-horus.png" alt="Horus energy" class="logo-acerca">
+      <h2>O&amp;M Horus III</h2>
+      <p class="meta">Control de mantenimiento preventivo y correctivo · versión de desarrollo ${APP_VERSION}</p>
+      <p><b>Autor y desarrollador</b><br>${esc(AUTORIA.autor)}<br><span class="meta">${esc(AUTORIA.puesto)} · ${esc(AUTORIA.planta)}</span></p>
+      <p class="meta">Diseño, programación y puesta en marcha: ${esc(AUTORIA.corto)}, desde ${AUTORIA.inicio}.</p>
+    </div>
+    <h2>Historial de versiones</h2>
+    <div class="cambios">${CAMBIOS.map(([v, f, t]) => `<div class="cambio"><b>v${esc(v)}</b> <span class="meta">${esc(f)}</span><div>${esc(t)}</div></div>`).join('')}</div>`, { atras: '#/mas' });
 }
 
 // ================================================================== SUPERVISIÓN (paso 4A)
@@ -2869,6 +2914,7 @@ function render() {
   if (ruta === 'corregir') return vistaCorregir(arg);
   if (ruta === 'avisos') return vistaAvisos();
   if (ruta === 'mas') return vistaMas();
+  if (ruta === 'acerca') return vistaAcerca();
   if (ruta === 'tablero') return vistaTablero();
   if (ruta === 'sso') return arg ? vistaSSODetalle(arg) : vistaSSO();
   if (ruta === 'sso-nueva') return vistaSSONueva();
