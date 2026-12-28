@@ -321,3 +321,7 @@ button.mini { padding: 2px 8px; font-size: 12px; }
 ol.plan { margin: 4px 0 8px 20px; padding: 0; }
 .fila-btn { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 4px; }
 .fila-btn .btn { flex: 1 1 160px; }
+/* 0.27 técnicos de apoyo */
+.lista-ap { max-height: 320px; overflow: auto; border: 1px solid var(--gris); border-radius: 8px; padding: 6px 10px; margin: 6px 0 10px; }
+.lista-ap .chk-ap { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid #f0f0f0; font-size: .95rem; }
+.lista-ap .grupo-ap { margin: 6px 0 2px; font-weight: 600; }

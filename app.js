@@ -652,6 +652,7 @@ const AUTORIA = {
 };
 // historial de versiones publicadas (lo que la app ha ido sumando)
 const CAMBIOS = [
+  ['0.27.0', '28/12/2026', 'Técnicos de apoyo en las órdenes de trabajo (además del responsable)'],
   ['0.26.0', '28/12/2026', 'Diagnóstico y plan de acción en la orden e informe previo del correctivo en PDF y Word'],
   ['0.25.0', '28/12/2026', 'Registro rechazado: el técnico puede cambiar el resultado; con No OK se abre el correctivo'],
   ['0.24.1', '28/12/2026', 'Sesión vencida o cambio de cuenta en el mismo navegador: aviso claro y nuevo ingreso'],
@@ -688,9 +689,11 @@ function vistaAcerca() {
 // ================================================================== SUPERVISIÓN (paso 4A)
 const nombre = id => { const p = S.personas.get(id); return p ? `${p.nombre} ${p.apellido}` : '—'; };
 const gestionaArea = area => S.yo.es_admin || soySupOp() || (esGestor() && area === S.yo.area_id) || (!area && S.yo.rol === 'jefatura' && S.yo.area_id === 'MANTO');
+const esApoyo = (c, id = S.yo?.id) => !!id && (c.apoyo || []).includes(id);
+const apoyoTxt = c => (c.apoyo || []).map(nombre).filter(Boolean).join(', ');
 function misCorrectivos() {
   if (!S.yo) return [];
-  return S.correctivos.filter(c => gestionaCorr(c.area_id) || c.responsable_id === S.yo.id || c.abierto_por === S.yo.id);
+  return S.correctivos.filter(c => gestionaCorr(c.area_id) || c.responsable_id === S.yo.id || esApoyo(c) || c.abierto_por === S.yo.id);
 }
 const necesitaRed = titulo => { marco(titulo, '<p class="vacio">Esta pantalla necesita conexión a internet.</p>'); };
 async function urlsFirmadas(rutas) {
@@ -913,6 +916,7 @@ function cargaPorTecnico() {
   for (const p of S.personas.values()) if (p.rol !== 'monitoreo' && p.id !== S.yo.id && p.area_id && gestionaArea(p.area_id)) de(p.id);
   for (const p of filas) (p.estado === 'Atrasada' ? de(p.asignado_a).atrasadas : de(p.asignado_a).semana).push(p);
   for (const c of corr) de(c.responsable_id).ordenes.push(c);
+  for (const c of S.correctivos.filter(c => c.apoyo?.length && corrAbiertoDe(c) && gestionaCorr(c.area_id))) for (const x of c.apoyo) de(x).ordenes.push(c);
   return [...M.values()].filter(x => S.personas.has(x.id))
     .sort((a, b) => (b.semana.length + b.atrasadas.length + b.ordenes.length) - (a.semana.length + a.atrasadas.length + a.ordenes.length) || nombre(a.id).localeCompare(nombre(b.id), 'es'));
 }
@@ -1026,7 +1030,7 @@ async function vistaCorrectivo(id) {
     <div class="row1"><span class="tag">${esc(c.estado)}</span><span class="tag ${c.prioridad === 'Alta' ? 'late' : ''}">Prioridad ${esc(c.prioridad)}</span>${c.origen !== 'scada' && q ? `<b>${esc(q.codigo)}</b>` : ''}</div>
     <p class="act">${esc(c.descripcion)}</p>
     <p class="meta">Abierto ${fechaHora(c.abierto_en)} por ${esc(nombre(c.abierto_por))}${c.cerrado_en ? ` · Cerrado ${fechaHora(c.cerrado_en)}` : ''}</p>
-    <p class="meta">Responsable: <b>${esc(responsableCorr(c))}</b></p>
+    <p class="meta">Responsable: <b>${esc(responsableCorr(c))}</b>${c.apoyo?.length ? ` · Apoyo: <b>${esc(apoyoTxt(c))}</b>` : ''}${esApoyo(c) ? ' <span class="tag">Usted es apoyo</span>' : ''}</p>
     ${htmlScadaDetalle(c)}
     ${c.origen_ejecucion_id && esGestor() ? `<a href="#/ejecucion/${c.origen_ejecucion_id}">Ver registro de origen</a>` : ''}
     ${c.cierre_observaciones ? `<p><b>Cierre:</b> ${esc(c.cierre_observaciones)}</p>` : ''}
@@ -1039,6 +1043,7 @@ async function vistaCorrectivo(id) {
       <div class="seg">${['Alta', 'Media', 'Baja'].map(v => `<button type="button" data-act="corr-campo" data-campo="prioridad" data-val="${v}" class="${c.prioridad === v ? 'on' : ''}">${v}</button>`).join('')}</div>
       <label class="lbl">Responsable<select data-act="corr-resp"><option value="">— Sin responsable —</option>
         ${gente.map(p => `<option value="${p.id}" ${p.id === c.responsable_id ? 'selected' : ''}>${esc(p.nombre)} ${esc(p.apellido)}</option>`).join('')}</select></label>
+      ${htmlApoyoOT(c)}
       ${c.estado === 'Abierto' ? '<button class="btn" data-act="corr-campo" data-campo="estado" data-val="En proceso">Pasar a "En proceso"</button>' : ''}` : ''}
     ${puedeCerrar ? `
       <h2>${soloEjecuta ? 'Marcar como ejecutado' : 'Cerrar correctivo'}</h2>
@@ -1958,7 +1963,7 @@ function htmlBoard(sel) {
   const desde = F.periodo === '7' ? Date.now() - 7 * 864e5 : F.periodo === '30' ? Date.now() - 30 * 864e5
     : F.periodo === 'mes' ? Date.parse(iso(new Date()).slice(0, 8) + '01T06:00:00Z') : 0;
   const base = misCorrectivos().filter(c => enArea(c.area_id) && (!F.prio || c.prioridad === F.prio) && (!F.origen || c.origen === F.origen)
-    && (!F.resp || (F.resp === '-' ? !c.responsable_id : c.responsable_id === F.resp)) && Date.parse(c.abierto_en) >= desde);
+    && (!F.resp || (F.resp === '-' ? !c.responsable_id : c.responsable_id === F.resp || esApoyo(c, F.resp))) && Date.parse(c.abierto_en) >= desde);
   const lista = base.filter(c => enTabOT(c, F.tab));
   const ord = { Alta: 0, Media: 1, Baja: 2 };
   lista.sort(F.tab === 'pend' ? (a, b) => venceCorr(a) - venceCorr(b) : (a, b) => (b.ejecutado_en || b.abierto_en).localeCompare(a.ejecutado_en || a.abierto_en) || ord[a.prioridad] - ord[b.prioridad]);
@@ -2031,6 +2036,7 @@ document.addEventListener('drop', async ev => {
 
 // ------------------------------------------------------------------ INFORME PREVIO DEL CORRECTIVO (0.26)
 // Diagnóstico preliminar y plan de acción guardados en la orden; informe en PDF y Word con el formato de informe Horus / Grupo Onyx
+const personalOT = c => [c.responsable_id ? `${nombre(c.responsable_id)} (responsable)` : 'Responsable sin asignar', ...(c.apoyo || []).map(x => `${nombre(x)} (apoyo)`)].join(', ');
 const puedePlanOT = c => !!S.yo && (S.yo.es_admin || (['jefatura', 'supervisor'].includes(S.yo.rol) && gestionaArea(c.area_id)));
 // fecha y hora completas (Guatemala) para el informe formal
 const fhInf = iso => { if (!iso) return '—'; const d = new Date(new Date(iso).getTime() - 6 * 3600e3), z = n => String(n).padStart(2, '0'); return `${z(d.getUTCDate())}/${z(d.getUTCMonth() + 1)}/${d.getUTCFullYear()} ${z(d.getUTCHours())}:${z(d.getUTCMinutes())}`; };
@@ -2041,7 +2047,7 @@ function htmlPlanOT(c) {
   const ver = hay ? `
     ${c.diagnostico ? `<p><b>Diagnóstico preliminar:</b> ${esc(c.diagnostico)}</p>` : ''}
     ${trab.length ? `<p><b>Trabajos propuestos:</b></p><ol class="plan">${trab.map(t => `<li>${esc(t)}</li>`).join('')}</ol>` : ''}
-    ${c.plan_personal ? `<p><b>Personal:</b> ${esc(c.plan_personal)}</p>` : ''}
+    <p><b>Personal:</b> ${esc(personalOT(c))}${c.plan_personal ? `; ${esc(c.plan_personal)}` : ''}</p>
     ${c.plan_materiales ? `<p><b>Materiales y herramientas:</b> ${esc(c.plan_materiales)}</p>` : ''}
     ${c.plan_tiempo || c.plan_fecha ? `<p><b>Tiempo estimado:</b> ${esc(c.plan_tiempo || '—')}${c.plan_fecha ? ` · <b>Fecha programada:</b> ${dmy(c.plan_fecha)}` : ''}</p>` : ''}
     ${c.plan_por ? `<p class="meta">Plan de ${esc(nombre(c.plan_por))} · ${fechaHora(c.plan_en)}</p>` : ''}` : '<p class="meta">Sin diagnóstico ni plan de acción todavía.</p>';
@@ -2053,7 +2059,8 @@ function htmlPlanOT(c) {
     ${puede && corrAbierto(c) ? `<details class="bloque"${hay ? '' : ' open'}><summary>✏ ${hay ? 'Editar' : 'Escribir'} diagnóstico y plan</summary>
       <label class="lbl">Diagnóstico preliminar <small>(causa probable)</small><textarea id="pl-diag" rows="3" placeholder="Ej.: rodamientos dañados en la turbina, giro forzado">${esc(c.diagnostico || '')}</textarea></label>
       <label class="lbl">Trabajos propuestos <small>(uno por línea; salen numerados)</small><textarea id="pl-trab" rows="5" placeholder="Desconectar y bloquear la alimentación&#10;Desmontar la tapa frontal&#10;Sustituir la turbina&#10;Pruebas de arranque">${esc(c.plan_trabajos || '')}</textarea></label>
-      <label class="lbl">Personal asignado<input class="sel" id="pl-pers" value="${esc(c.plan_personal || '')}" placeholder="Ej.: F. Martínez y J. Martir; supervisión M. Rodríguez"></label>
+      <p class="meta"><b>Personal asignado:</b> ${esc(personalOT(c))} <small>(sale del responsable y los técnicos de apoyo de la orden)</small></p>
+      <label class="lbl">Personal adicional <small>(opcional: supervisión, contratista, garante…)</small><input class="sel" id="pl-pers" value="${esc(c.plan_personal || '')}" placeholder="Ej.: supervisión M. Rodríguez; técnico de Enerland"></label>
       <label class="lbl">Materiales y herramientas<textarea id="pl-mat" rows="2" placeholder="Ej.: llave Allen, multímetro, pinza amperimétrica">${esc(c.plan_materiales || '')}</textarea></label>
       <div class="filtros-ot"><label class="lbl">Tiempo estimado<input class="sel" id="pl-tiempo" value="${esc(c.plan_tiempo || '')}" placeholder="Ej.: 4 horas"></label>
         <label class="lbl">Fecha programada<input class="sel" type="date" id="pl-fecha" value="${c.plan_fecha || ''}"></label></div>
@@ -2111,6 +2118,7 @@ async function datosInformeOT(c) {
     ['Fecha del aviso', fhInf(c.falla_inicio || c.abierto_en)],
     ['Reportado por', nombre(c.abierto_por) || '—'],
     ['Responsable de ejecutar', responsableCorr(c)],
+    ...(c.apoyo?.length ? [['Técnicos de apoyo', apoyoTxt(c)]] : []),
     ...(c.plan_fecha ? [['Fecha programada', dmy(c.plan_fecha)]] : []),
     ['Destino', 'Control interno de O&M, gerencia y notificación al garante o proveedor']];
   return { c, datos, notas, reps, fotos: fotosI, trab: lineas(c.plan_trabajos), equipoTxt: eqs.map(q => q.codigo).join(', ') || 'Sin equipo',
@@ -2165,7 +2173,7 @@ async function informeOTPDF(id, btn) {
     if (I.trab.length) { doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(30);
       I.trab.forEach((t, i) => { const ls = doc.splitTextToSize(L(t), W - 2 * M - 7); if (y + ls.length * 4.6 > H - 22) { doc.addPage(); pie(); y = 26; } doc.text(`${i + 1}.`, M + 1, y); doc.text(ls, M + 7, y); y += ls.length * 4.6 + 1; }); y += 2;
     } else parrafo('Trabajos por definir.');
-    const rec = [['Personal asignado', c.plan_personal || 'Por definir'], ['Materiales y herramientas', c.plan_materiales || '—'],
+    const rec = [['Personal asignado', personalOT(c) + (c.plan_personal ? `\n${c.plan_personal}` : '')], ['Materiales y herramientas', c.plan_materiales || '—'],
       ['Tiempo estimado', c.plan_tiempo || '—'], ['Fecha programada', c.plan_fecha ? dmy(c.plan_fecha) : 'Por definir']];
     tabla({ startY: y, body: L(rec), columnStyles: { 0: { cellWidth: 42, fontStyle: 'bold', fillColor: [220, 230, 241], textColor: AZ } } }); y = doc.lastAutoTable.finalY + 6;
     if (I.reps.length) { if (y > H - 45) { doc.addPage(); pie(); y = 26; } doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.setTextColor(30); doc.text('Repuestos y materiales registrados en la orden', M, y); y += 2;
@@ -2240,7 +2248,7 @@ async function informeOTWord(id, btn) {
       h('3. Plan de acción'),
       ...(I.trab.length ? I.trab.map(x => new Paragraph({ numbering: { reference: 'trab', level: 0 }, children: [t(x)], spacing: { after: 60 } })) : [p('Trabajos por definir.')]),
       new Paragraph({ children: [], spacing: { after: 80 } }),
-      tabla2([['Personal asignado', c.plan_personal || 'Por definir'], ['Materiales y herramientas', c.plan_materiales || '—'],
+      tabla2([['Personal asignado', personalOT(c) + (c.plan_personal ? `\n${c.plan_personal}` : '')], ['Materiales y herramientas', c.plan_materiales || '—'],
         ['Tiempo estimado', c.plan_tiempo || '—'], ['Fecha programada', c.plan_fecha ? dmy(c.plan_fecha) : 'Por definir']]),
       ...(I.reps.length ? [new Paragraph({ keepNext: true, children: [t('Repuestos y materiales registrados en la orden', { bold: true })], spacing: { before: 200, after: 80 } }),
         tablaN(['Repuesto o material', 'Cantidad', 'Registró'], I.reps.map(r => [r.descripcion, `${r.cantidad} ${r.unidad || ''}`, nombre(r.persona_id)]), [ANCHO - 3800, 1500, 2300])] : [])];
@@ -2277,6 +2285,29 @@ async function informeOTWord(id, btn) {
   finally { if (btn) { btn.disabled = false; btn.textContent = '📝 Informe previo Word'; } }
 }
 
+// técnicos de apoyo: primero los del área de la orden, luego el resto
+function htmlApoyoOT(c) {
+  const lista = [...S.personas.values()].filter(p => p.activo !== false && p.rol !== 'monitoreo' && p.id !== c.responsable_id)
+    .sort((a, b) => (a.area_id === c.area_id ? 0 : 1) - (b.area_id === c.area_id ? 0 : 1) || a.nombre.localeCompare(b.nombre, 'es'));
+  const sel = new Set(c.apoyo || []);
+  let area = null;
+  const items = lista.map(p => { const g = p.area_id === c.area_id ? 'Del área de la orden' : 'Otras áreas';
+    const h = g !== area ? `<div class="meta grupo-ap">${g}</div>` : ''; area = g;
+    return `${h}<label class="chk-ap"><input type="checkbox" data-apoyo="${p.id}" ${sel.has(p.id) ? 'checked' : ''}> ${esc(p.nombre)} ${esc(p.apellido)} <small>· ${esc(p.puesto || '')}</small></label>`; }).join('');
+  return `<details class="bloque"><summary>👥 Técnicos de apoyo${sel.size ? ` (${sel.size}): ${esc(apoyoTxt(c))}` : ''}</summary>
+    <p class="meta">Ven la orden en su lista y pueden registrar notas, fotos y repuestos. El cierre lo hace el responsable.</p>
+    <div class="lista-ap">${items}</div>
+    <button class="btn primary" data-act="ot-apoyo" data-id="${c.id}">Guardar técnicos de apoyo</button></details>`;
+}
+async function guardarApoyoOT(id) {
+  if (!online()) return toast('Necesita conexión', 'error');
+  const ids = [...document.querySelectorAll('[data-apoyo]:checked')].map(x => x.dataset.apoyo);
+  const { error } = await sb.rpc('correctivo_apoyo', { p_id: id, p_personas: ids });
+  if (error) return toast(error.message, 'error');
+  const c = S.correctivos.find(x => x.id === id); c.apoyo = ids.filter(x => x !== c.responsable_id);
+  await guardarCache(); toast(ids.length ? 'Técnicos de apoyo guardados; se les avisó' : 'Se quitaron los técnicos de apoyo', 'ok'); render();
+}
+
 // Secciones extra del detalle
 async function htmlOTDetalle(c) {
   let notas = [], reps = [];
@@ -2286,7 +2317,7 @@ async function htmlOTDetalle(c) {
     notas = n.data || []; reps = r.data || [];
   }
   const urls = await urlsFirmadas(notas.filter(x => x.foto).map(x => x.foto));
-  const puedeRep = c.responsable_id === S.yo.id || c.ejecutado_por === S.yo.id || gestionaCorr(c.area_id);
+  const puedeRep = c.responsable_id === S.yo.id || c.ejecutado_por === S.yo.id || esApoyo(c) || gestionaCorr(c.area_id);
   const gente = [...S.personas.values()].filter(p => p.rol !== 'monitoreo' && (soyScada() || S.yo.es_admin || soySupOp() || p.area_id === c.area_id))
     .sort((a, b) => (a.area_id === c.area_id ? 0 : 1) - (b.area_id === c.area_id ? 0 : 1) || a.nombre.localeCompare(b.nombre));
   S.notaOT ||= { id: c.id, texto: '', foto: null };
@@ -2352,6 +2383,7 @@ document.addEventListener('click', async ev => {
     if (error) { a.disabled = false; return toast(error.message, 'error'); }
     S.selCorr.clear(); await descargar(); toast(`${data} orden${data === 1 ? '' : 'es'} aprobada${data === 1 ? '' : 's'}`, 'ok'); return render();
   }
+  if (act === 'ot-apoyo') return guardarApoyoOT(id);
   if (act === 'ot-plan') return guardarPlanOT(id);
   if (act === 'ot-inf-pdf') return informeOTPDF(id, a);
   if (act === 'ot-inf-word') return informeOTWord(id, a);
