@@ -158,7 +158,7 @@ async function sincronizar() {
           }
         } else if (item.tipo === 'correccion') {
           const { error } = await sb.from('ejecuciones')
-            .update({ observaciones: item.observaciones, estado_aprob: 'Pendiente' }).eq('id', item.ejecucion_id);
+            .update({ observaciones: item.observaciones, estado_aprob: 'Pendiente', ...(item.resultado ? { resultado: item.resultado } : {}) }).eq('id', item.ejecucion_id);
           if (error) throw error;
         }
         const evid = subidas.map(f => ({ id: f.id, ejecucion_id: item.ejecucion_id, ruta: f.ruta, tipo: f.tipo,
@@ -582,11 +582,17 @@ function vistaRechazados() {
 async function vistaCorregir(id) {
   const r = S.rechazadas.find(x => x.id === id);
   if (!r) return irA('#/rechazados');
-  if (!S.borrador || S.borrador.correccion !== id) S.borrador = { correccion: id, observaciones: r.observaciones || '', fotos: [] };
+  if (!S.borrador || S.borrador.correccion !== id) S.borrador = { correccion: id, observaciones: r.observaciones || '', fotos: [], resultado: r.resultado };
   const B = S.borrador;
+  const cambiaANoOk = B.resultado === 'No OK' && r.resultado !== 'No OK';
   const ths = (await Promise.all(B.fotos.map(async fid => { const f = await fotos.get(fid); return f ? `<div class="th"><img src="${URL.createObjectURL(f.blob)}" alt=""><button type="button" data-act="quitar-foto" data-id="${fid}">✕</button></div>` : ''; }))).join('');
   marco('Corregir registro', `
     <div class="aviso late">Motivo del rechazo: ${esc(r.motivo_rechazo)}</div>
+    <h2>Resultado</h2>
+    <div class="seg big" data-campo="resultado">
+      ${['OK', 'No OK', 'N/A'].map(v => `<button type="button" class="${B.resultado === v ? 'on ' + (v === 'OK' ? 'ok' : v === 'No OK' ? 'bad' : '') : ''}" data-val="${v}">${v}</button>`).join('')}
+    </div>
+    ${B.resultado !== r.resultado ? `<p class="nota">Resultado anterior: ${esc(r.resultado)}.${cambiaANoOk ? ' Al reenviar se abrirá un aviso correctivo automáticamente; describa la falla en las observaciones.' : ''}</p>` : ''}
     <label class="lbl">Observaciones<textarea data-campo="observaciones" rows="4">${esc(B.observaciones)}</textarea></label>
     <h2>Fotos adicionales</h2>
     <div class="fotos">${ths}<label class="add">📷<span>Tomar foto</span><input type="file" accept="image/*" capture="environment" data-act="foto" hidden></label></div>
@@ -596,10 +602,13 @@ async function vistaCorregir(id) {
 async function enviarCorreccion() {
   const B = S.borrador;
   const r = S.rechazadas.find(x => x.id === B.correccion);
+  const res = B.resultado || r.resultado;
+  if (res === 'No OK' && (B.observaciones || '').replace(/[\s\p{P}]/gu, '').length < 10)
+    return toast('Con No OK describa la falla en las observaciones (mínimo 10 caracteres): ese texto abre el correctivo', 'error');
   const p = S.prog.find(x => x.id === r.programacion_id) || {};
   await outbox.put({ id: uuid(), tipo: 'correccion', creado: new Date().toISOString(), persona: S.yo.id, ejecucion_id: r.id,
     programacion_id: r.programacion_id, anio: p.anio || S.semana.anio, semana: p.semana_iso || S.semana.semana,
-    observaciones: B.observaciones, fotos: B.fotos, firma: null, resultado: r.resultado });
+    observaciones: B.observaciones, fotos: B.fotos, firma: null, resultado: res });
   S.rechazadas = S.rechazadas.filter(x => x.id !== r.id);
   S.borrador = null;
   await guardarCache(); await contarPendientes();
@@ -643,6 +652,7 @@ const AUTORIA = {
 };
 // historial de versiones publicadas (lo que la app ha ido sumando)
 const CAMBIOS = [
+  ['0.25.0', '28/12/2026', 'Registro rechazado: el técnico puede cambiar el resultado; con No OK se abre el correctivo'],
   ['0.24.1', '28/12/2026', 'Sesión vencida o cambio de cuenta en el mismo navegador: aviso claro y nuevo ingreso'],
   ['0.24.0', '28/12/2026', 'Carga por técnico: lo asignado a cada persona, atrasadas y órdenes abiertas'],
   ['0.23.0', '25/12/2026', 'Autoría de la aplicación y pantalla «Acerca de»'],
