@@ -316,3 +316,4 @@ button.mini { padding: 2px 8px; font-size: 12px; }
 .tabla.carga td, .tabla.carga th { text-align: center; }
 .tabla.carga td:first-child, .tabla.carga th:first-child { text-align: left; }
 .tabla.carga tr[data-href] { cursor: pointer; }
+.login .nota-login { color: var(--suave); font-size: .78rem; margin: 10px 0 0; }

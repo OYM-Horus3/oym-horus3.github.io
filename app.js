@@ -4,9 +4,33 @@
 import { createClient } from './vendor/supabase.mjs'; // supabase-js 2.120.0 (incluida en la app para funcionar sin internet)
 import { SUPABASE_URL, SUPABASE_KEY, APP_VERSION, BUCKET, VAPID_PUBLIC, CONTRATO_S01 } from './config.js';
 import { kv, outbox, fotos, borrarTodo } from './local.js';
-import { esc, uuid, hoyGT, semanaISO, lunesISO, semanaContrato, rangoSemana, fechaHora, comprimir, ubicacion, toast } from './util.js';
+import { esc, uuid, hoyGT, semanaISO, lunesISO, semanaContrato, rangoSemana, fechaHora, comprimir, ubicacion, toast as toastBase } from './util.js';
 
-const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
+// 0.24.1 · si el servidor responde 401 (sesión vencida o invalidada), se renueva la sesión una vez y se reintenta;
+// si no se puede, se pide ingresar de nuevo en lugar de enviar la acción como anónimo
+let _sesionPerdida = false;
+// tras cerrarse la sesión no se muestra el error técnico del servidor (ya se pidió ingresar de nuevo)
+const toast = (m, t) => { if (_sesionPerdida && /permission denied|JWT|401|not authorized/i.test(String(m))) return; return toastBase(m, t); };
+async function fetchConSesion(input, init = {}) {
+  const r = await fetch(input, init);
+  const url = typeof input === 'string' ? input : input.url;
+  if (r.status === 401 && /\/(rest|storage)\/v1\//.test(url) && S.user && !_sesionPerdida) {
+    const { data, error } = await sb.auth.refreshSession();
+    if (!error && data?.session && data.session.user.id === S.user.id) {
+      const h = new Headers(init.headers || {}); h.set('Authorization', 'Bearer ' + data.session.access_token);
+      return fetch(input, { ...init, headers: h });
+    }
+    sesionPerdida();
+  }
+  return r;
+}
+function sesionPerdida() {
+  if (_sesionPerdida) return;
+  _sesionPerdida = true; S.user = null; S.yo = null;
+  sb.auth.signOut({ scope: 'local' }).catch(() => {});
+  vistaLogin('Su sesión se cerró. Ingrese de nuevo: los registros que no se han subido se conservan en este equipo.');
+}
+const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true }, global: { fetch: fetchConSesion } });
 const $app = document.getElementById('app');
 
 // ------------------------------------------------------------------ estado
@@ -110,6 +134,7 @@ async function sincronizar() {
   try {
     const cola = (await outbox.all()).sort((a, b) => a.creado.localeCompare(b.creado));
     for (const item of cola) {
+      if (item.persona && item.persona !== S.yo.id) continue;   // es de otra persona que usó este equipo: espera a que ella ingrese
       try {
         const subidas = [];
         for (const fid of item.fotos) subidas.push(await subirFoto(item, fid));
@@ -273,6 +298,7 @@ function vistaLogin(msg = '') {
       <button class="btn primary big" type="submit">Entrar</button>
     </form>
     <img src="icons/logo-onyx.png" alt="Grupo Onyx" class="logo-pie">
+    <p class="nota-login">En computadoras compartidas use una ventana de incógnito o su propio perfil de Chrome.</p>
     <p class="ver">v${APP_VERSION}</p>
     <p class="autor">${AUTORIA.linea}</p>
   </div>`;
@@ -283,7 +309,7 @@ function vistaLogin(msg = '') {
     ev.target.querySelector('button').disabled = true;
     const { data, error } = await sb.auth.signInWithPassword({ email: f.get('email').trim(), password: f.get('pass') });
     if (error) return vistaLogin(error.message === 'Invalid login credentials' ? 'Correo o contraseña incorrectos.' : error.message);
-    S.user = data.user;
+    S.user = data.user; _sesionPerdida = false;
     await iniciarSesion();
   };
 }
@@ -513,7 +539,7 @@ async function guardarRegistro() {
   }
   const gps = await ubicacion(4000);
   await outbox.put({
-    id: uuid(), tipo: 'ejecucion', creado: new Date().toISOString(),
+    id: uuid(), tipo: 'ejecucion', creado: new Date().toISOString(), persona: S.yo.id,
     ejecucion_id, programacion_id: p.id, anio: p.anio, semana: p.semana_iso,
     inicio: B.inicio, fin: new Date().toISOString(), resultado: B.resultado, observaciones: B.observaciones,
     gps, fotos: B.fotos, firma,
@@ -571,7 +597,7 @@ async function enviarCorreccion() {
   const B = S.borrador;
   const r = S.rechazadas.find(x => x.id === B.correccion);
   const p = S.prog.find(x => x.id === r.programacion_id) || {};
-  await outbox.put({ id: uuid(), tipo: 'correccion', creado: new Date().toISOString(), ejecucion_id: r.id,
+  await outbox.put({ id: uuid(), tipo: 'correccion', creado: new Date().toISOString(), persona: S.yo.id, ejecucion_id: r.id,
     programacion_id: r.programacion_id, anio: p.anio || S.semana.anio, semana: p.semana_iso || S.semana.semana,
     observaciones: B.observaciones, fotos: B.fotos, firma: null, resultado: r.resultado });
   S.rechazadas = S.rechazadas.filter(x => x.id !== r.id);
@@ -617,6 +643,7 @@ const AUTORIA = {
 };
 // historial de versiones publicadas (lo que la app ha ido sumando)
 const CAMBIOS = [
+  ['0.24.1', '28/12/2026', 'Sesión vencida o cambio de cuenta en el mismo navegador: aviso claro y nuevo ingreso'],
   ['0.24.0', '28/12/2026', 'Carga por técnico: lo asignado a cada persona, atrasadas y órdenes abiertas'],
   ['0.23.0', '25/12/2026', 'Autoría de la aplicación y pantalla «Acerca de»'],
   ['0.22.0', '17/12/2026', 'Ejecución por conjuntos, ventanas de varias semanas, puntos iguales checklist–plan y anexo por bloques'],
@@ -1168,7 +1195,8 @@ document.addEventListener('click', async ev => {
     return render();
   }
   if (act === 'salir') {
-    if (S.pendientes && !confirm('Hay registros sin sincronizar; si cierra sesión se perderán. ¿Cerrar de todos modos?')) return;
+    S._saliendo = true;
+    if (S.pendientes && !confirm('Hay registros sin sincronizar; si cierra sesión se perderán. ¿Cerrar de todos modos?')) { S._saliendo = false; return; }
     await quitarPush();
     await sb.auth.signOut(); await borrarTodo(); location.hash = ''; location.reload();
   }
@@ -3021,10 +3049,22 @@ async function iniciarSesion() {
 async function arranque() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
   const { data } = await sb.auth.getSession();
-  if (data.session) { S.user = data.session.user; return iniciarSesion(); }
+  if (data.session) {
+    S.user = data.session.user; await iniciarSesion();
+    let cambio = false; try { cambio = sessionStorage.getItem('cambioCuenta'); sessionStorage.removeItem('cambioCuenta'); } catch (e) {}
+    if (cambio && S.yo) toast(`En este navegador se ingresó con otra cuenta: esta pestaña ahora es de ${S.yo.nombre} ${S.yo.apellido}`, '');
+    return;
+  }
   if (!online() && await leerCache()) { await contarPendientes(); return render(); }
   vistaLogin();
 }
 setInterval(() => { if (S.pendientes) sincronizar(); }, 60000);
-sb.auth.onAuthStateChange((evt) => { if (evt === 'SIGNED_OUT') { S.yo = null; } });
+sb.auth.onAuthStateChange((evt, session) => {
+  if (evt === 'SIGNED_OUT') { const habia = !!S.yo; S.yo = null; if (habia && !_sesionPerdida && !S._saliendo) sesionPerdida(); return; }
+  // otra persona ingresó en este mismo navegador (otra pestaña): esta pestaña no debe seguir con la sesión ajena
+  if (session && S.user && session.user.id !== S.user.id) {
+    try { sessionStorage.setItem('cambioCuenta', '1'); } catch (e) {}
+    location.reload();
+  }
+});
 arranque();
