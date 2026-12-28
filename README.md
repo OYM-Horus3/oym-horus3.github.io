@@ -27,6 +27,7 @@ Las versiones 0.x son versiones de desarrollo. La versión 1.0.0 se publicará c
 
 | Versión | Fecha | Cambios |
 |---|---|---|
+| 0.24.0 | 28/12/2026 | Carga por técnico: lo asignado a cada persona, atrasadas y órdenes abiertas |
 | 0.23.0 | 25/12/2026 | Autoría de la aplicación y pantalla «Acerca de» |
 | 0.22.0 | 17/12/2026 | Ejecución por conjuntos, ventanas de varias semanas, puntos iguales checklist–plan y anexo por bloques |
 | 0.21.0 | 16/12/2026 | Cancelar órdenes (administrador), equipos nuevos y renumeración del cronograma |

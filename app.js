@@ -617,6 +617,7 @@ const AUTORIA = {
 };
 // historial de versiones publicadas (lo que la app ha ido sumando)
 const CAMBIOS = [
+  ['0.24.0', '28/12/2026', 'Carga por técnico: lo asignado a cada persona, atrasadas y órdenes abiertas'],
   ['0.23.0', '25/12/2026', 'Autoría de la aplicación y pantalla «Acerca de»'],
   ['0.22.0', '17/12/2026', 'Ejecución por conjuntos, ventanas de varias semanas, puntos iguales checklist–plan y anexo por bloques'],
   ['0.21.0', '16/12/2026', 'Cancelar órdenes (administrador), equipos nuevos y renumeración del cronograma'],
@@ -859,9 +860,60 @@ function vistaPlanificar(cab = '') {
       <div class="act">${esc(g.tarea.actividad)}</div>
       <div class="meta">${esc(g.tarea.frecuencia)} · ${esc(g.tarea.area_id || g.tarea.responsable_texto || '')}${asig.length ? ' · ' + esc(asig.join(', ')) : g.tarea.asignacion === 'libre' ? ' · libre para el área' : ''}</div></a>`;
   };
-  marco('Planificar', `${cab}${chips}
+  marco('Planificar', `${cab}${!S.planSem ? '<a class="btn" href="#/carga">👥 Carga por técnico</a>' : ''}${chips}
     ${sin.length ? `<h2>Por asignar (${sin.length})</h2>${sin.map(fila).join('')}` : '<p class="aviso ok">Todas las tareas que requieren asignación ya tienen responsable.</p>'}
     ${resto.length ? `<details class="hechas"><summary>Otras tareas pendientes (${resto.length})</summary>${resto.map(fila).join('')}</details>` : ''}`);
+}
+
+// ------------------------------------------------------------------ CARGA POR TÉCNICO (0.24)
+const corrAbiertoDe = c => ['Abierto', 'En proceso'].includes(c.estado);
+function cargaPorTecnico() {
+  const filas = S.prog.filter(p => p.asignado_a && p.estado !== 'Ejecutada' && visibleEnPlan(p));
+  const corr = S.correctivos.filter(c => c.responsable_id && corrAbiertoDe(c) && gestionaCorr(c.area_id));
+  const M = new Map();
+  const de = id => { if (!M.has(id)) M.set(id, { id, semana: [], atrasadas: [], ordenes: [] }); return M.get(id); };
+  for (const p of S.personas.values()) if (p.rol !== 'monitoreo' && p.id !== S.yo.id && p.area_id && gestionaArea(p.area_id)) de(p.id);
+  for (const p of filas) (p.estado === 'Atrasada' ? de(p.asignado_a).atrasadas : de(p.asignado_a).semana).push(p);
+  for (const c of corr) de(c.responsable_id).ordenes.push(c);
+  return [...M.values()].filter(x => S.personas.has(x.id))
+    .sort((a, b) => (b.semana.length + b.atrasadas.length + b.ordenes.length) - (a.semana.length + a.atrasadas.length + a.ordenes.length) || nombre(a.id).localeCompare(nombre(b.id), 'es'));
+}
+const tieneCarga = x => x.semana.length + x.atrasadas.length + x.ordenes.length > 0;
+function vistaCarga() {
+  const L = cargaPorTecnico();
+  const sinAsig = S.prog.filter(p => !p.asignado_a && p.estado !== 'Ejecutada' && visibleEnPlan(p) && tarea(p).asignacion === 'asignada').length;
+  const n = (v, cls = '') => `<td class="${v && cls ? cls : ''}">${v || '–'}</td>`;
+  marco('Carga por técnico', `
+    <p class="meta">Pendiente asignado en ${esc(etiquetaSem(semActual()))}, ventanas abiertas, atrasadas y órdenes de trabajo abiertas. Toque un nombre para ver el detalle.</p>
+    ${sinAsig ? `<p class="aviso">${sinAsig} registro${sinAsig > 1 ? 's' : ''} de tareas que requieren responsable siguen sin asignar · <a href="#/planificar">Asignar</a></p>` : ''}
+    ${L.length ? `<div class="scroll"><table class="tabla t2 carga"><tr><th>Técnico</th><th>Semana</th><th>Atrasadas</th><th>Órdenes</th><th>Total</th></tr>
+      ${L.filter(tieneCarga).map(x => { const p = S.personas.get(x.id), tot = x.semana.length + x.atrasadas.length + x.ordenes.length;
+        return `<tr data-href="#/carga/${x.id}"><td><a href="#/carga/${x.id}">${esc(p.nombre)} ${esc(p.apellido)}</a><br><small>${esc(p.puesto || '')}${p.area_id ? ' · ' + esc(S.areas.get(p.area_id)?.nombre || p.area_id) : ''}</small></td>
+          ${n(x.semana.length)}${n(x.atrasadas.length, 'rojo')}${n(x.ordenes.length)}<td><b>${tot || '–'}</b></td></tr>`; }).join('')}</table></div>
+      ${L.some(x => !tieneCarga(x)) ? `<details class="hechas"><summary>Sin tareas asignadas (${L.filter(x => !tieneCarga(x)).length})</summary>${L.filter(x => !tieneCarga(x)).map(x => { const p = S.personas.get(x.id); return `<div class="card"><b>${esc(p.nombre)} ${esc(p.apellido)}</b><div class="meta">${esc(p.puesto || '')}</div></div>`; }).join('')}</details>` : ''}`
+      : '<p class="vacio">No hay personal de sus áreas con tareas asignadas.</p>'}`, { atras: '#/planificar' });
+}
+function vistaCargaPersona(id) {
+  const x = cargaPorTecnico().find(y => y.id === id), p = S.personas.get(id);
+  if (!x || !p) return irA('#/carga');
+  const grupos = filas => { const g = new Map();
+    for (const f of filas) { const k = `${f.tarea_id}|${f.anio}|${f.semana_iso}`; if (!g.has(k)) g.set(k, { k, t: tarea(f), filas: [] }); g.get(k).filas.push(f); }
+    return [...g.values()].sort((a, b) => a.t.codigo.localeCompare(b.t.codigo, 'es', { numeric: true })); };
+  const tarjeta = (g, atr) => { const eqs = g.filas.map(f => equipo(f)?.codigo).filter(Boolean);
+    const fin = g.filas.reduce((m, f) => f.fin_ventana > m ? f.fin_ventana : m, '');
+    return `<a class="card" href="#/asignar/${encodeURIComponent(g.k)}">
+      <div class="row1"><b>${esc(g.t.codigo)}</b>${etiquetaDepto(g.t)}${g.filas.length > 1 ? `<span class="cnt">${g.filas.length} registros</span>` : ''}${atr ? `<span class="tag late">Atrasada · S${g.filas[0].semana_iso}</span>` : ''}</div>
+      <div class="act">${esc(g.t.actividad)}</div>
+      <div class="meta">${esc(g.t.frecuencia)}${eqs.length ? ' · ' + esc(eqs.length > 4 ? eqs.slice(0, 4).join(', ') + ` +${eqs.length - 4}` : eqs.join(', ')) : ''}${fin && fin > finSemanaActual() ? ` · hasta el ${dmy(fin)}` : ''} · tocar para reasignar</div></a>`; };
+  const A = grupos(x.atrasadas), W = grupos(x.semana);
+  marco(`${p.nombre} ${p.apellido}`, `
+    <p class="meta">${esc(p.puesto || '')}${p.area_id ? ' · ' + esc(S.areas.get(p.area_id)?.nombre || p.area_id) : ''}</p>
+    <div class="tiles"><div class="tile"><b>${x.semana.length}</b><span>Semana</span></div><div class="tile ${x.atrasadas.length ? 'bad' : ''}"><b>${x.atrasadas.length}</b><span>Atrasadas</span></div><div class="tile ${x.ordenes.length ? 'med' : ''}"><b>${x.ordenes.length}</b><span>Órdenes abiertas</span></div></div>
+    ${A.length ? `<h2>Atrasadas (${x.atrasadas.length})</h2>${A.map(g => tarjeta(g, true)).join('')}` : ''}
+    <h2>Esta semana y ventanas abiertas (${x.semana.length})</h2>${W.map(g => tarjeta(g, false)).join('') || '<p class="vacio">Sin tareas preventivas pendientes.</p>'}
+    <h2>Órdenes de trabajo abiertas (${x.ordenes.length})</h2>
+    ${x.ordenes.map(c => `<a class="card" href="#/correctivo/${c.id}"><div class="row1"><b>${esc(c.numero)}</b><span class="tag">${esc(c.estado)}</span><span class="tag">${esc(c.prioridad)}</span></div>
+      <div class="act">${esc(c.descripcion || '')}</div><div class="meta">${esc(etiquetaEquipos(c))} · abierta el ${dmy(c.abierto_en.slice(0, 10))}</div></a>`).join('') || '<p class="vacio">Sin órdenes abiertas.</p>'}`, { atras: '#/carga' });
 }
 
 function vistaAsignar(key) {
@@ -2929,6 +2981,7 @@ function render() {
   if (ruta === 'tardio') return vistaTardio(arg);
   if (ruta === 'ejecutadas') return vistaEjecutadas();
   if (ruta === 'asignar') return vistaAsignar(decodeURIComponent(arg));
+  if (ruta === 'carga') return esGestor() ? (arg ? vistaCargaPersona(arg) : vistaCarga()) : vistaSemana();
   if (ruta === 'correctivos') return vistaCorrectivos();
   if (ruta === 'correctivo-nuevo') return vistaScadaNuevo();
   if (ruta === 'correctivo') return vistaCorrectivo(arg);

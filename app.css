@@ -311,3 +311,8 @@ button.mini { padding: 2px 8px; font-size: 12px; }
 .acerca .logo-acerca { max-width: 160px; margin: 6px auto 4px; display: block; }
 .acerca h2 { margin: 4px 0; }
 .cambios .cambio { padding: 8px 0; border-bottom: 1px solid var(--gris); font-size: .9rem; }
+/* 0.24 carga por técnico */
+.tabla.carga td:first-child { color: inherit; width: auto; }
+.tabla.carga td, .tabla.carga th { text-align: center; }
+.tabla.carga td:first-child, .tabla.carga th:first-child { text-align: left; }
+.tabla.carga tr[data-href] { cursor: pointer; }

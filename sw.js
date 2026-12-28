@@ -2,7 +2,7 @@
 // Autor y desarrollador: Mariano De Jesús Rodríguez Cartajena (Subgerente de O&M, Horus Energy · Grupo Onyx)
 // © 2026 Mariano De Jesús Rodríguez Cartajena. Ver README.md (Autoría y derechos de autor).
 // Service worker: guarda la app en el teléfono para que abra sin señal.
-const VERSION = 'oym-horus3-v0.23.0';
+const VERSION = 'oym-horus3-v0.24.0';
 const APP = ['./', './index.html', './app.css', './app.js', './config.js', './local.js', './util.js',
   './manifest.webmanifest', './vendor/supabase.mjs', './icons/icon-192.png', './icons/icon-512.png', './icons/logo-horus.png', './icons/logo-onyx.png'];
 const CDN = 'https://cdn.jsdelivr.net/';
