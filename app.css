@@ -317,3 +317,7 @@ button.mini { padding: 2px 8px; font-size: 12px; }
 .tabla.carga td:first-child, .tabla.carga th:first-child { text-align: left; }
 .tabla.carga tr[data-href] { cursor: pointer; }
 .login .nota-login { color: var(--suave); font-size: .78rem; margin: 10px 0 0; }
+/* 0.26 plan e informe previo */
+ol.plan { margin: 4px 0 8px 20px; padding: 0; }
+.fila-btn { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 4px; }
+.fila-btn .btn { flex: 1 1 160px; }

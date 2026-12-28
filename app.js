@@ -652,6 +652,7 @@ const AUTORIA = {
 };
 // historial de versiones publicadas (lo que la app ha ido sumando)
 const CAMBIOS = [
+  ['0.26.0', '28/12/2026', 'Diagnóstico y plan de acción en la orden e informe previo del correctivo en PDF y Word'],
   ['0.25.0', '28/12/2026', 'Registro rechazado: el técnico puede cambiar el resultado; con No OK se abre el correctivo'],
   ['0.24.1', '28/12/2026', 'Sesión vencida o cambio de cuenta en el mismo navegador: aviso claro y nuevo ingreso'],
   ['0.24.0', '28/12/2026', 'Carga por técnico: lo asignado a cada persona, atrasadas y órdenes abiertas'],
@@ -1030,6 +1031,7 @@ async function vistaCorrectivo(id) {
     ${c.origen_ejecucion_id && esGestor() ? `<a href="#/ejecucion/${c.origen_ejecucion_id}">Ver registro de origen</a>` : ''}
     ${c.cierre_observaciones ? `<p><b>Cierre:</b> ${esc(c.cierre_observaciones)}</p>` : ''}
     <div class="galeria">${evid.map(v => urls[v.ruta] ? `<a href="${urls[v.ruta]}" target="_blank" rel="noopener"><img src="${urls[v.ruta]}" alt=""></a>` : '').join('')}</div>
+    ${htmlPlanOT(c)}
     ${ot}
     ${gestor && ['Abierto', 'En proceso'].includes(c.estado) ? `
       <h2>Gestión</h2>
@@ -2026,6 +2028,255 @@ document.addEventListener('drop', async ev => {
   toast('Ese cambio se hace desde el detalle de la orden (reactivar o rechazar)', 'info'); irA(`#/correctivo/${c.id}`);
 });
 
+
+// ------------------------------------------------------------------ INFORME PREVIO DEL CORRECTIVO (0.26)
+// Diagnóstico preliminar y plan de acción guardados en la orden; informe en PDF y Word con el formato de informe Horus / Grupo Onyx
+const puedePlanOT = c => !!S.yo && (S.yo.es_admin || (['jefatura', 'supervisor'].includes(S.yo.rol) && gestionaArea(c.area_id)));
+// fecha y hora completas (Guatemala) para el informe formal
+const fhInf = iso => { if (!iso) return '—'; const d = new Date(new Date(iso).getTime() - 6 * 3600e3), z = n => String(n).padStart(2, '0'); return `${z(d.getUTCDate())}/${z(d.getUTCMonth() + 1)}/${d.getUTCFullYear()} ${z(d.getUTCHours())}:${z(d.getUTCMinutes())}`; };
+const lineas = t => String(t || '').split(/\r?\n/).map(x => x.replace(/^\s*(\d+[.)]|[-•*])\s*/, '').trim()).filter(Boolean);
+function htmlPlanOT(c) {
+  const hay = c.diagnostico || c.plan_trabajos || c.plan_personal || c.plan_materiales || c.plan_tiempo || c.plan_fecha;
+  const trab = lineas(c.plan_trabajos);
+  const ver = hay ? `
+    ${c.diagnostico ? `<p><b>Diagnóstico preliminar:</b> ${esc(c.diagnostico)}</p>` : ''}
+    ${trab.length ? `<p><b>Trabajos propuestos:</b></p><ol class="plan">${trab.map(t => `<li>${esc(t)}</li>`).join('')}</ol>` : ''}
+    ${c.plan_personal ? `<p><b>Personal:</b> ${esc(c.plan_personal)}</p>` : ''}
+    ${c.plan_materiales ? `<p><b>Materiales y herramientas:</b> ${esc(c.plan_materiales)}</p>` : ''}
+    ${c.plan_tiempo || c.plan_fecha ? `<p><b>Tiempo estimado:</b> ${esc(c.plan_tiempo || '—')}${c.plan_fecha ? ` · <b>Fecha programada:</b> ${dmy(c.plan_fecha)}` : ''}</p>` : ''}
+    ${c.plan_por ? `<p class="meta">Plan de ${esc(nombre(c.plan_por))} · ${fechaHora(c.plan_en)}</p>` : ''}` : '<p class="meta">Sin diagnóstico ni plan de acción todavía.</p>';
+  const puede = puedePlanOT(c);
+  if (!hay && !puede) return '';   // el técnico solo ve la sección cuando ya hay diagnóstico o plan
+  const sugerencia = c.prioridad === 'Alta' && !hay && puede && corrAbierto(c)
+    ? '<p class="aviso late">Prioridad Alta: considere preparar el diagnóstico y el informe previo antes de intervenir (opcional).</p>' : '';
+  const html = `${sugerencia}${ver}
+    ${puede && corrAbierto(c) ? `<details class="bloque"${hay ? '' : ' open'}><summary>✏ ${hay ? 'Editar' : 'Escribir'} diagnóstico y plan</summary>
+      <label class="lbl">Diagnóstico preliminar <small>(causa probable)</small><textarea id="pl-diag" rows="3" placeholder="Ej.: rodamientos dañados en la turbina, giro forzado">${esc(c.diagnostico || '')}</textarea></label>
+      <label class="lbl">Trabajos propuestos <small>(uno por línea; salen numerados)</small><textarea id="pl-trab" rows="5" placeholder="Desconectar y bloquear la alimentación&#10;Desmontar la tapa frontal&#10;Sustituir la turbina&#10;Pruebas de arranque">${esc(c.plan_trabajos || '')}</textarea></label>
+      <label class="lbl">Personal asignado<input class="sel" id="pl-pers" value="${esc(c.plan_personal || '')}" placeholder="Ej.: F. Martínez y J. Martir; supervisión M. Rodríguez"></label>
+      <label class="lbl">Materiales y herramientas<textarea id="pl-mat" rows="2" placeholder="Ej.: llave Allen, multímetro, pinza amperimétrica">${esc(c.plan_materiales || '')}</textarea></label>
+      <div class="filtros-ot"><label class="lbl">Tiempo estimado<input class="sel" id="pl-tiempo" value="${esc(c.plan_tiempo || '')}" placeholder="Ej.: 4 horas"></label>
+        <label class="lbl">Fecha programada<input class="sel" type="date" id="pl-fecha" value="${c.plan_fecha || ''}"></label></div>
+      <p class="meta">Los repuestos se cargan en "Repuestos y materiales" y salen solos en el informe.</p>
+      <button class="btn primary" data-act="ot-plan" data-id="${c.id}">Guardar diagnóstico y plan</button></details>` : ''}
+    ${puede ? `<div class="fila-btn"><button class="btn" data-act="ot-inf-pdf" data-id="${c.id}">📄 Informe previo PDF</button><button class="btn" data-act="ot-inf-word" data-id="${c.id}">📝 Informe previo Word</button></div>` : ''}`;
+  // prioridad Baja sin plan: la sección queda plegada para no estorbar en reparaciones sencillas
+  if (c.prioridad === 'Baja' && !hay) return `<details class="bloque"><summary>📋 Diagnóstico y plan de acción (opcional)</summary>${html}</details>`;
+  return `<h2>Diagnóstico y plan de acción</h2>${html}`;
+}
+async function guardarPlanOT(id) {
+  if (!online()) return toast('Necesita conexión', 'error');
+  const v = k => document.getElementById(k)?.value.trim() || null;
+  const p = { p_id: id, p_diag: v('pl-diag'), p_trab: v('pl-trab'), p_pers: v('pl-pers'), p_mat: v('pl-mat'), p_tiempo: v('pl-tiempo'), p_fecha: v('pl-fecha') };
+  const { error } = await sb.rpc('correctivo_plan', p);
+  if (error) return toast(error.message, 'error');
+  Object.assign(S.correctivos.find(x => x.id === id), { diagnostico: p.p_diag, plan_trabajos: p.p_trab, plan_personal: p.p_pers, plan_materiales: p.p_mat,
+    plan_tiempo: p.p_tiempo, plan_fecha: p.p_fecha, plan_por: S.yo.id, plan_en: new Date().toISOString() });
+  await guardarCache(); toast('Diagnóstico y plan guardados', 'ok'); render();
+}
+// imagen reducida (máx. 1400 px) en JPEG para el informe; devuelve { data(dataURL), w, h }
+async function fotoInforme(url) {
+  const b = await (await fetch(url)).blob();
+  const bmp = await createImageBitmap(b);
+  const k = Math.min(1, 1400 / Math.max(bmp.width, bmp.height));
+  const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
+  cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+  return { data: cv.toDataURL('image/jpeg', 0.82), w: cv.width, h: cv.height };
+}
+async function datosInformeOT(c) {
+  if (!online()) throw new Error('Necesita conexión para armar el informe');
+  const [n, r, e] = await Promise.all([
+    sb.from('correctivo_notas').select('*').eq('correctivo_id', c.id).order('creado_en'),
+    sb.from('correctivo_repuestos').select('*').eq('correctivo_id', c.id).order('creado_en'),
+    sb.from('evidencias').select('id,ruta,tomada_en,ejecucion_id,correctivo_id').or(`correctivo_id.eq.${c.id}${c.origen_ejecucion_id ? `,ejecucion_id.eq.${c.origen_ejecucion_id}` : ''}`).order('tomada_en')]);
+  const notas = n.data || [], reps = r.data || [];
+  const fuentes = [...(e.data || []).map(v => ({ ruta: v.ruta, fecha: v.tomada_en, pie: v.ejecucion_id ? 'Registro de origen (preventivo)' : 'Evidencia de la orden' })),
+    ...notas.filter(x => x.foto).map(x => ({ ruta: x.foto, fecha: x.creado_en, pie: `Nota de ${nombre(x.persona_id)}` }))];
+  const urls = await urlsFirmadas(fuentes.map(f => f.ruta));
+  const fotosI = [];
+  for (const f of fuentes) { if (!urls[f.ruta]) continue; try { fotosI.push({ ...f, ...(await fotoInforme(urls[f.ruta])) }); } catch (err) { /* foto no disponible */ } }
+  const eqs = equiposCorr(c);
+  const area = c.area_id ? (S.areas.get(c.area_id)?.nombre || c.area_id) : 'Sin área';
+  const origen = c.origen === 'scada' ? 'Alarma del SCADA' : c.origen_ejecucion_id ? 'No OK en mantenimiento preventivo' : 'Reporte manual';
+  const datos = [
+    ['Empresa / planta', 'Horus Energy (Grupo Onyx) – Planta fotovoltaica Chiquimulilla, Santa Rosa – Horus III'],
+    ['Orden de trabajo', `${c.numero} · ${c.estado}`],
+    ['Elaborado por', `${S.yo.nombre} ${S.yo.apellido} – ${S.yo.puesto || 'Operación y Mantenimiento'}`],
+    ['Equipo', eqs.length ? eqs.map(q => `${q.codigo}${q.tipo ? ` (${q.tipo})` : ''}`).join(', ') : 'Sin equipo asociado'],
+    ['Ubicación', [...new Set(eqs.map(q => q.ubicacion_id).filter(Boolean))].join(', ') || '—'],
+    ['Área responsable', area],
+    ['Tipo de mantenimiento', 'Correctivo'],
+    ['Origen del aviso', origen + (c.alarma ? ` – ${c.alarma}` : '') + (c.tipo_falla ? ` (${c.tipo_falla})` : '')],
+    ['Prioridad', `${c.prioridad} · tiempo objetivo ${PLAZO_H[c.prioridad] < 100 ? PLAZO_H[c.prioridad] + ' h' : '7 días'}`],
+    ['Fecha del aviso', fhInf(c.falla_inicio || c.abierto_en)],
+    ['Reportado por', nombre(c.abierto_por) || '—'],
+    ['Responsable de ejecutar', responsableCorr(c)],
+    ...(c.plan_fecha ? [['Fecha programada', dmy(c.plan_fecha)]] : []),
+    ['Destino', 'Control interno de O&M, gerencia y notificación al garante o proveedor']];
+  return { c, datos, notas, reps, fotos: fotosI, trab: lineas(c.plan_trabajos), equipoTxt: eqs.map(q => q.codigo).join(', ') || 'Sin equipo',
+    titulo: `Informe previo ${c.numero}`, emision: fhInf(new Date().toISOString()).slice(0, 10) };
+}
+const nombreArchivoOT = (c, ext) => `Informe previo ${c.numero} ${(equiposCorr(c).map(q => q.codigo).join(' ') || '').replace(/[\\/:*?"<>|]/g, '-')}`.trim().slice(0, 90) + '.' + ext;
+
+async function informeOTPDF(id, btn) {
+  const c = S.correctivos.find(x => x.id === id); if (!c) return;
+  if (btn) { btn.disabled = true; btn.textContent = 'Preparando PDF…'; }
+  try {
+    const I = await datosInformeOT(c);
+    await cargarScript('./vendor/jspdf.umd.min.js'); await cargarScript('./vendor/jspdf.plugin.autotable.min.js');
+    const { jsPDF } = window.jspdf, L = pdfLimpio;
+    const doc = new jsPDF({ unit: 'mm', format: 'letter', orientation: 'portrait' });
+    const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 18, AZ = [31, 58, 95], GR = [89, 89, 89];
+    // Portada
+    doc.addImage(await imagenDataURL('./icons/portada.jpg'), 'JPEG', 0, 0, W, H);
+    doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(15);
+    doc.text(L(`Informe previo de correctivo – ${c.numero}`), 25, 80.5);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(11); doc.text(L(doc.splitTextToSize(`${I.equipoTxt} · PFV Horus III`, 165)[0]), 25, 86.5);
+    doc.setTextColor(51, 63, 80); doc.setFontSize(10); doc.setFont('helvetica', 'bold');
+    doc.text(L(`Aviso: ${fhInf(c.falla_inicio || c.abierto_en)}`), 114, 190.5); doc.setFont('helvetica', 'normal');
+    doc.text(L(`Prioridad ${c.prioridad} · ${c.estado}`), 114, 195.5); doc.text(L(`Emisión ${I.emision}`), 114, 200.5);
+    const logo = await imagenDataURL('./icons/logo-horus.png');
+    const pie = () => {
+      doc.setDrawColor(200); doc.setFillColor(245, 245, 245); doc.rect(W - 78, 6, 66, 11, 'FD');
+      doc.setFontSize(7.5); doc.setTextColor(...GR); doc.text(L(I.titulo), W - 14, 10.5, { align: 'right' }); doc.text('Horus Energy', W - 14, 14.5, { align: 'right' });
+      doc.addImage(logo, 'PNG', W - 34, H - 15, 18, 9.7);
+    };
+    doc.addPage(); pie();
+    let y = 26;
+    doc.setTextColor(...AZ); doc.setFont('helvetica', 'bold'); doc.setFontSize(13);
+    doc.text('INFORME TÉCNICO PREVIO DE MANTENIMIENTO CORRECTIVO', M, y); y += 6;
+    doc.setFontSize(10.5); doc.text(L(doc.splitTextToSize(`${c.numero} – ${I.equipoTxt}`, W - 2 * M)), M, y); y += 4;
+    const tabla = (o) => doc.autoTable({ margin: { left: M, right: M, top: 24, bottom: 20 }, theme: 'grid', styles: { fontSize: 8.5, cellPadding: 1.6, textColor: 30, lineColor: 170 },
+      headStyles: { fillColor: [220, 230, 241], textColor: AZ, fontStyle: 'bold' }, didDrawPage: () => pie(), ...o });
+    tabla({ startY: y, body: L(I.datos), columnStyles: { 0: { cellWidth: 42, fontStyle: 'bold', fillColor: [220, 230, 241], textColor: AZ } } });
+    y = doc.lastAutoTable.finalY + 8;
+    const titulo = t => { if (y > H - 40) { doc.addPage(); pie(); y = 26; } doc.setTextColor(...AZ); doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.text(t, M, y); y += 5.5; };
+    const parrafo = t => { doc.setTextColor(30); doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5);
+      for (const ln of doc.splitTextToSize(L(t), W - 2 * M)) { if (y > H - 22) { doc.addPage(); pie(); y = 26; } doc.text(ln, M, y); y += 4.6; } y += 2; };
+    titulo('1. Hallazgo y descripción de la falla'); parrafo(c.descripcion || 'Sin descripción.');
+    if (I.notas.length) {
+      if (y > H - 45) { doc.addPage(); pie(); y = 26; }
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.setTextColor(30); doc.text('Seguimiento registrado en la orden', M, y); y += 2;
+      tabla({ startY: y, head: [['Fecha', 'Nota', 'Registró']], body: L(I.notas.map(x => [fhInf(x.creado_en), x.texto, nombre(x.persona_id)])), columnStyles: { 0: { cellWidth: 30 }, 2: { cellWidth: 36 } } });
+      y = doc.lastAutoTable.finalY + 8;
+    }
+    titulo('2. Diagnóstico preliminar'); parrafo(c.diagnostico || 'Pendiente de diagnóstico.');
+    titulo('3. Plan de acción');
+    if (I.trab.length) { doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(30);
+      I.trab.forEach((t, i) => { const ls = doc.splitTextToSize(L(t), W - 2 * M - 7); if (y + ls.length * 4.6 > H - 22) { doc.addPage(); pie(); y = 26; } doc.text(`${i + 1}.`, M + 1, y); doc.text(ls, M + 7, y); y += ls.length * 4.6 + 1; }); y += 2;
+    } else parrafo('Trabajos por definir.');
+    const rec = [['Personal asignado', c.plan_personal || 'Por definir'], ['Materiales y herramientas', c.plan_materiales || '—'],
+      ['Tiempo estimado', c.plan_tiempo || '—'], ['Fecha programada', c.plan_fecha ? dmy(c.plan_fecha) : 'Por definir']];
+    tabla({ startY: y, body: L(rec), columnStyles: { 0: { cellWidth: 42, fontStyle: 'bold', fillColor: [220, 230, 241], textColor: AZ } } }); y = doc.lastAutoTable.finalY + 6;
+    if (I.reps.length) { if (y > H - 45) { doc.addPage(); pie(); y = 26; } doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.setTextColor(30); doc.text('Repuestos y materiales registrados en la orden', M, y); y += 2;
+      tabla({ startY: y, head: [['Repuesto o material', 'Cantidad', 'Registró']], body: L(I.reps.map(r => [r.descripcion, `${r.cantidad} ${r.unidad || ''}`, nombre(r.persona_id)])), columnStyles: { 1: { cellWidth: 26 }, 2: { cellWidth: 40 } } });
+      y = doc.lastAutoTable.finalY + 8; }
+    if (I.fotos.length) {
+      doc.addPage(); pie(); y = 26; titulo('4. Registro fotográfico');
+      const cw = (W - 2 * M - 8) / 2; let col = 0, fila = 0;
+      I.fotos.forEach((f, i) => {
+        const hh = Math.min(85, cw * f.h / f.w), ww = hh * f.w / f.h;
+        if (col === 0 && y + hh + 12 > H - 20) { doc.addPage(); pie(); y = 26; }
+        const x = M + col * (cw + 8) + (cw - ww) / 2;
+        doc.addImage(f.data, 'JPEG', x, y, ww, hh); fila = Math.max(fila, hh);
+        doc.setFontSize(8); doc.setFont('helvetica', 'italic'); doc.setTextColor(...GR);
+        doc.text(L(doc.splitTextToSize(`Figura ${i + 1}. ${f.pie} – ${fhInf(f.fecha)}`, cw)), M + col * (cw + 8) + cw / 2, y + hh + 4, { align: 'center' });
+        if (col === 1 || i === I.fotos.length - 1) { y += fila + 12; fila = 0; col = 0; } else col = 1;
+      });
+    }
+    if (y > H - 45) { doc.addPage(); pie(); y = 26; }
+    y += 10; doc.setTextColor(30); doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.text('Elaborado por:', M, y); y += 16;
+    doc.setDrawColor(120); doc.line(M, y, M + 70, y); y += 5; doc.setFont('helvetica', 'bold'); doc.text(L(`${S.yo.nombre} ${S.yo.apellido}`), M, y); y += 4.6;
+    doc.setFont('helvetica', 'normal'); doc.text(L(`${S.yo.puesto || ''} – Horus Energy`), M, y);
+    const n = doc.getNumberOfPages();
+    for (let i = 2; i <= n; i++) { doc.setPage(i); doc.setFontSize(8); doc.setTextColor(...GR); doc.setFont('helvetica', 'normal'); doc.text(`Página ${i} de ${n}`, M, H - 9); }
+    descargarBlob(doc.output('blob'), nombreArchivoOT(c, 'pdf'));
+    toast('Informe PDF listo', 'ok');
+  } catch (err) { toast(err.message || String(err), 'error'); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = '📄 Informe previo PDF'; } }
+}
+
+async function informeOTWord(id, btn) {
+  const c = S.correctivos.find(x => x.id === id); if (!c) return;
+  if (btn) { btn.disabled = true; btn.textContent = 'Preparando Word…'; }
+  try {
+    const I = await datosInformeOT(c);
+    await cargarScript('./vendor/docx.min.js');
+    const D = window.docx;
+    const { Document, Packer, Paragraph, TextRun, ImageRun, Table, TableRow, TableCell, WidthType, ShadingType, AlignmentType, Header, Footer,
+      PageNumber, BorderStyle, PageBreak, TabStopType, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType, LevelFormat } = D;
+    const bin = async src => new Uint8Array(await (await fetch(src)).arrayBuffer());
+    const b64 = d => Uint8Array.from(atob(d.split(',')[1]), ch => ch.charCodeAt(0));
+    const AZ = '1F3A5F', CEL = 'DCE6F1', F = 'Arial', ANCHO = 9360;
+    const t = (s, o = {}) => new TextRun({ text: String(s ?? ''), font: F, size: 20, ...o });
+    const p = (s, o = {}) => new Paragraph({ children: [t(s, o.run)], spacing: { after: 120 }, ...o.par });
+    const h = s => new Paragraph({ children: [t(s, { bold: true, size: 24, color: AZ })], spacing: { before: 240, after: 120 }, keepNext: true });
+    const borde = { style: BorderStyle.SINGLE, size: 4, color: 'AAAAAA' }, bordes = { top: borde, bottom: borde, left: borde, right: borde };
+    const celda = (s, w, cab) => new TableCell({ width: { size: w, type: WidthType.DXA }, borders: bordes, margins: { top: 50, bottom: 50, left: 90, right: 90 },
+      shading: cab ? { type: ShadingType.CLEAR, color: 'auto', fill: CEL } : undefined,
+      children: String(s ?? '').split('\n').map(x => new Paragraph({ children: [t(x, { size: 18, bold: !!cab, color: cab ? AZ : undefined })] })) });
+    const tabla2 = filas => new Table({ width: { size: ANCHO, type: WidthType.DXA }, columnWidths: [2600, ANCHO - 2600],
+      rows: filas.map(([a, b]) => new TableRow({ children: [celda(a, 2600, true), celda(b, ANCHO - 2600)] })) });
+    const tablaN = (cab, filas, ws) => new Table({ width: { size: ANCHO, type: WidthType.DXA }, columnWidths: ws,
+      rows: [new TableRow({ tableHeader: true, children: cab.map((x, i) => celda(x, ws[i], true)) }), ...filas.map(f => new TableRow({ children: f.map((x, i) => celda(x, ws[i])) }))] });
+    // Portada: imagen de fondo del formato + textos sobre la franja y el recuadro
+    const portada = [
+      new Paragraph({ children: [new ImageRun({ type: 'jpg', data: await bin('./icons/portada.jpg'), transformation: { width: 816, height: 1056 },
+        floating: { horizontalPosition: { relative: HorizontalPositionRelativeFrom.PAGE, offset: 0 }, verticalPosition: { relative: VerticalPositionRelativeFrom.PAGE, offset: 0 },
+          behindDocument: true, wrap: { type: TextWrappingType.NONE } } })] }),
+      new Paragraph({ spacing: { before: 3280 }, indent: { left: 0 }, children: [t(`Informe previo de correctivo – ${c.numero}`, { bold: true, size: 30, color: 'FFFFFF' })] }),
+      new Paragraph({ children: [t(`${I.equipoTxt} · PFV Horus III`, { size: 22, color: 'FFFFFF' })] }),
+      new Paragraph({ spacing: { before: 5520 }, indent: { left: 5100 }, children: [t(`Aviso: ${fhInf(c.falla_inicio || c.abierto_en)}`, { bold: true, color: '333F50' })] }),
+      new Paragraph({ indent: { left: 5100 }, children: [t(`Prioridad ${c.prioridad} · ${c.estado}`, { color: '333F50' })] }),
+      new Paragraph({ indent: { left: 5100 }, children: [t(`Emisión ${I.emision}`, { color: '333F50' })] })];
+    const cuerpo = [
+      new Paragraph({ children: [t('INFORME TÉCNICO PREVIO DE MANTENIMIENTO CORRECTIVO', { bold: true, size: 28, color: AZ })], spacing: { after: 60 } }),
+      new Paragraph({ children: [t(`${c.numero} – ${I.equipoTxt}`, { bold: true, size: 22, color: AZ })], spacing: { after: 160 } }),
+      tabla2(I.datos),
+      h('1. Hallazgo y descripción de la falla'), p(c.descripcion || 'Sin descripción.'),
+      ...(I.notas.length ? [p('Seguimiento registrado en la orden', { run: { bold: true }, par: { keepNext: true } }),
+        tablaN(['Fecha', 'Nota', 'Registró'], I.notas.map(x => [fhInf(x.creado_en), x.texto, nombre(x.persona_id)]), [1700, ANCHO - 3900, 2200])] : []),
+      h('2. Diagnóstico preliminar'), p(c.diagnostico || 'Pendiente de diagnóstico.'),
+      h('3. Plan de acción'),
+      ...(I.trab.length ? I.trab.map(x => new Paragraph({ numbering: { reference: 'trab', level: 0 }, children: [t(x)], spacing: { after: 60 } })) : [p('Trabajos por definir.')]),
+      new Paragraph({ children: [], spacing: { after: 80 } }),
+      tabla2([['Personal asignado', c.plan_personal || 'Por definir'], ['Materiales y herramientas', c.plan_materiales || '—'],
+        ['Tiempo estimado', c.plan_tiempo || '—'], ['Fecha programada', c.plan_fecha ? dmy(c.plan_fecha) : 'Por definir']]),
+      ...(I.reps.length ? [new Paragraph({ keepNext: true, children: [t('Repuestos y materiales registrados en la orden', { bold: true })], spacing: { before: 200, after: 80 } }),
+        tablaN(['Repuesto o material', 'Cantidad', 'Registró'], I.reps.map(r => [r.descripcion, `${r.cantidad} ${r.unidad || ''}`, nombre(r.persona_id)]), [ANCHO - 3800, 1500, 2300])] : [])];
+    if (I.fotos.length) {
+      cuerpo.push(new Paragraph({ children: [new PageBreak()] }), h('4. Registro fotográfico'));
+      I.fotos.forEach((f, i) => {
+        const ww = Math.min(420, 300 * f.w / f.h), hh = ww * f.h / f.w;
+        cuerpo.push(new Paragraph({ alignment: AlignmentType.CENTER, keepNext: true, children: [new ImageRun({ type: 'jpg', data: b64(f.data), transformation: { width: Math.round(ww), height: Math.round(hh) } })] }),
+          new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 240 }, children: [t(`Figura ${i + 1}. ${f.pie} – ${fhInf(f.fecha)}`, { italics: true, size: 16, color: '595959' })] }));
+      });
+    }
+    cuerpo.push(new Paragraph({ spacing: { before: 480 }, children: [t('Elaborado por:')] }),
+      new Paragraph({ spacing: { before: 600 }, border: { top: { style: BorderStyle.SINGLE, size: 6, color: '777777', space: 4 } }, indent: { right: 5800 }, children: [t(`${S.yo.nombre} ${S.yo.apellido}`, { bold: true })] }),
+      p(`${S.yo.puesto || ''} – Horus Energy`));
+    const logo = await bin('./icons/logo-horus.png');
+    const doc = new Document({
+      creator: `${S.yo.nombre} ${S.yo.apellido}`, title: I.titulo, description: 'Generado con O&M Horus III',
+      styles: { default: { document: { run: { font: F, size: 20 } } } },
+      numbering: { config: [{ reference: 'trab', levels: [{ level: 0, format: LevelFormat.DECIMAL, text: '%1.', alignment: AlignmentType.LEFT, style: { paragraph: { indent: { left: 500, hanging: 360 } } } }] }] },
+      sections: [
+        { properties: { page: { size: { width: 12240, height: 15840 }, margin: { top: 1000, bottom: 800, left: 1440, right: 1000 } } }, children: portada },
+        { properties: { page: { size: { width: 12240, height: 15840 }, margin: { top: 1440, bottom: 1200, left: 1440, right: 1440 } } },
+          headers: { default: new Header({ children: [new Paragraph({ alignment: AlignmentType.RIGHT, children: [t(I.titulo, { size: 15, color: '595959' })] }),
+            new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { after: 120 }, children: [t('Horus Energy', { size: 15, color: '595959' })] })] }) },
+          footers: { default: new Footer({ children: [new Paragraph({ tabStops: [{ type: TabStopType.RIGHT, position: ANCHO }],
+            children: [t('Página ', { size: 16, color: '595959' }), new TextRun({ children: [PageNumber.CURRENT], font: F, size: 16, color: '595959' }),
+              t(' de ', { size: 16, color: '595959' }), new TextRun({ children: [PageNumber.TOTAL_PAGES], font: F, size: 16, color: '595959' }),
+              new TextRun({ text: '\t' }), new ImageRun({ type: 'png', data: logo, transformation: { width: 62, height: 33 } })] })] }) },
+          children: cuerpo }]
+    });
+    descargarBlob(await Packer.toBlob(doc), nombreArchivoOT(c, 'docx'));
+    toast('Informe Word listo', 'ok');
+  } catch (err) { toast(err.message || String(err), 'error'); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = '📝 Informe previo Word'; } }
+}
+
 // Secciones extra del detalle
 async function htmlOTDetalle(c) {
   let notas = [], reps = [];
@@ -2101,6 +2352,9 @@ document.addEventListener('click', async ev => {
     if (error) { a.disabled = false; return toast(error.message, 'error'); }
     S.selCorr.clear(); await descargar(); toast(`${data} orden${data === 1 ? '' : 'es'} aprobada${data === 1 ? '' : 's'}`, 'ok'); return render();
   }
+  if (act === 'ot-plan') return guardarPlanOT(id);
+  if (act === 'ot-inf-pdf') return informeOTPDF(id, a);
+  if (act === 'ot-inf-word') return informeOTWord(id, a);
   if (act === 'ot-aprobar') { if (await accionOT(() => sb.rpc('correctivo_aprobar', { p_ids: [id] }), 'Correctivo aprobado y cerrado')) render(); return; }
   if (act === 'ot-rechazar') {
     const m = document.getElementById('ot-motivo').value.trim(); if (!m) return toast('Indique el motivo', 'error');

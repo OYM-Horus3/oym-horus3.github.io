@@ -27,6 +27,7 @@ Las versiones 0.x son versiones de desarrollo. La versión 1.0.0 se publicará c
 
 | Versión | Fecha | Cambios |
 |---|---|---|
+| 0.26.0 | 28/12/2026 | Diagnóstico y plan de acción en la orden e informe previo del correctivo en PDF y Word |
 | 0.25.0 | 28/12/2026 | Registro rechazado: el técnico puede cambiar el resultado; con No OK se abre el correctivo |
 | 0.24.1 | 28/12/2026 | Sesión vencida o cambio de cuenta en el mismo navegador: aviso claro y nuevo ingreso |
 | 0.24.0 | 28/12/2026 | Carga por técnico: lo asignado a cada persona, atrasadas y órdenes abiertas |
